@@ -46,7 +46,7 @@ struct LogTests {
                         usage: Usage(inputTokens: 10, outputTokens: 2)))
             ])
         let agent = Agent(model: model, channel: FakeChannel(), logger: collector.logger()) { "S" }
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
         _ = try await collector.waitForLine(containing: "用量：輸入 10")
@@ -58,8 +58,9 @@ struct LogTests {
     func silentWithoutUsage() async throws {
         let collector = LogCollector()
         let agent = Agent(
-            model: FakeModel(reply: "好的"), channel: FakeChannel(), logger: collector.logger()) { "S" }
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
+            model: FakeModel(reply: "好的"), channel: FakeChannel(), logger: collector.logger()
+        ) { "S" }
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
         try await collector.settle()
@@ -72,8 +73,8 @@ struct LogTests {
         let channel = FakeChannel()
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了"))])
         let agent = Agent(model: model, channel: channel, logger: collector.logger()) { "S" }
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "/status"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
         await agent.drain()
 
         try await collector.settle()

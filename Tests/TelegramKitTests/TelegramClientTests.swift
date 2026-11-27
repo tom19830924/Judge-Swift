@@ -17,7 +17,7 @@ struct TelegramClientTests {
     @Test("送訊息會打 sendMessage，帶上 chat_id 和內容")
     func sendsMessage() async throws {
         let transport = FakeTransport(json: okMessage)
-        try await makeClient(transport).sendMessage(chatId: "100", text: "嗨")
+        try await makeClient(transport).sendMessage(chatID: "100", text: "嗨")
         let request = await transport.requests[0]
         #expect(request.url.path == "/botT/sendMessage")
         #expect(request.method == "POST")
@@ -30,7 +30,7 @@ struct TelegramClientTests {
     func splitsLongMessage() async throws {
         let transport = FakeTransport(json: okMessage)
         let text = String(repeating: "字", count: TelegramClient.maxMessageLength + 10)
-        let sent = try await makeClient(transport).sendMessage(chatId: "100", text: text)
+        let sent = try await makeClient(transport).sendMessage(chatID: "100", text: text)
         #expect(sent.count == 2)
         let second = try await transport.requestBody(1)
         #expect(second["text"]?.stringValue?.count == 10)
@@ -40,7 +40,7 @@ struct TelegramClientTests {
     func reportsApiFailure() async throws {
         let transport = FakeTransport(json: #"{"ok":false,"description":"chat not found"}"#)
         do {
-            try await makeClient(transport).sendMessage(chatId: "100", text: "嗨")
+            try await makeClient(transport).sendMessage(chatID: "100", text: "嗨")
             Issue.record("應該要丟錯")
         } catch let error as TelegramError {
             #expect(error.message.contains("chat not found"))
@@ -51,7 +51,7 @@ struct TelegramClientTests {
     @Test("typing 會打 sendChatAction")
     func sendsTyping() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
-        try await makeClient(transport).sendChatAction(chatId: "100")
+        try await makeClient(transport).sendChatAction(chatID: "100")
         #expect(await transport.requests[0].url.path == "/botT/sendChatAction")
         #expect(try await transport.requestBody(0)["action"] == "typing")
     }
@@ -65,7 +65,7 @@ struct TelegramClientTests {
                 """)
         let updates = try await makeClient(transport).getUpdates(offset: 3, timeout: 10)
         #expect(updates.count == 1)
-        #expect(updates[0].updateId == 5)
+        #expect(updates[0].updateID == 5)
         #expect(updates[0].message?.text == "一")
         #expect(updates[0].message?.chat.id == 100)
 
@@ -95,6 +95,6 @@ struct TelegramClientTests {
 
     @Test("網址結尾的斜線會去掉")
     func trimsBaseUrl() {
-        #expect(TelegramClient(token: "T", baseUrl: "https://x/").baseUrl == "https://x")
+        #expect(TelegramClient(token: "T", baseURL: "https://x/").baseURL == "https://x")
     }
 }

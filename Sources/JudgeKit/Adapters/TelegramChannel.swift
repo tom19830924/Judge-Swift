@@ -10,18 +10,18 @@ public struct TelegramChannel: Channel {
 
     let client: TelegramClient
     /// 只處理這些帳號的私訊。這是唯一的門，因為任何人都找得到這個 bot。
-    let allowedUserIds: Set<String>
+    let allowedUserIDs: Set<String>
     let retryDelay: Duration
     let logger: Logger
 
     public init(
         client: TelegramClient,
-        allowedUserIds: Set<String>,
+        allowedUserIDs: Set<String>,
         retryDelay: Duration = defaultRetryDelay,
         logger: Logger = .standard,
     ) {
         self.client = client
-        self.allowedUserIds = allowedUserIds
+        self.allowedUserIDs = allowedUserIDs
         self.retryDelay = retryDelay
         self.logger = logger
     }
@@ -32,7 +32,7 @@ public struct TelegramChannel: Channel {
             try Task.checkCancellation()
             do {
                 for update in try await client.getUpdates(offset: offset) {
-                    offset = update.updateId + 1
+                    offset = update.updateID + 1
                     guard let incoming = incoming(from: update) else { continue }
                     await onMessage(incoming)
                 }
@@ -40,18 +40,18 @@ public struct TelegramChannel: Channel {
                 throw CancellationError()
             } catch {
                 // 網路不穩、Telegram 暫時掛掉都不該讓代理人停掉，等一下再試
-                logger.log("Telegram 收訊息失敗，重試中：\(errorMessage(error))")
+                logger.log("Telegram 收訊息失敗，重試中：\(error.readableMessage)")
                 try await Task.sleep(for: retryDelay)
             }
         }
     }
 
-    public func send(chatId: String, text: String) async throws {
-        try await client.sendMessage(chatId: chatId, text: text)
+    public func send(chatID: String, text: String) async throws {
+        try await client.sendMessage(chatID: chatID, text: text)
     }
 
-    public func typing(chatId: String) async throws {
-        try await client.sendChatAction(chatId: chatId)
+    public func typing(chatID: String) async throws {
+        try await client.sendChatAction(chatID: chatID)
     }
 
     /// 把一筆 update 轉成內部訊息；不該處理的（非私訊、不在白名單、沒有文字）回 nil
@@ -59,12 +59,12 @@ public struct TelegramChannel: Channel {
         guard let message = update.message, let text = message.text, let from = message.from else {
             return nil
         }
-        let userId = String(from.id)
-        guard message.chat.type == "private", allowedUserIds.contains(userId) else {
-            logger.log("忽略：帳號 \(userId)，聊天類型 \(message.chat.type)")
+        let userID = String(from.id)
+        guard message.chat.type == "private", allowedUserIDs.contains(userID) else {
+            logger.log("忽略：帳號 \(userID)，聊天類型 \(message.chat.type)")
             return nil
         }
-        return IncomingMessage(chatId: String(message.chat.id), userId: userId, text: text)
+        return IncomingMessage(chatID: String(message.chat.id), userID: userID, text: text)
     }
 }
 
@@ -83,7 +83,7 @@ public enum TelegramChannelProvider {
         ],
         create: { settings, logger in
             let allowed = Set(
-                try requireSetting(settings, "allowedUserIds")
+                try settings.require("allowedUserIds")
                     .split(separator: ",")
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                     .filter { !$0.isEmpty })
@@ -91,8 +91,8 @@ public enum TelegramChannelProvider {
                 throw MissingSettings(owner: "Telegram", labels: ["至少一個允許的 user ID"])
             }
             return TelegramChannel(
-                client: TelegramClient(token: try requireSetting(settings, "TELEGRAM_BOT_TOKEN")),
-                allowedUserIds: allowed,
+                client: TelegramClient(token: try settings.require("TELEGRAM_BOT_TOKEN")),
+                allowedUserIDs: allowed,
                 logger: logger,
             )
         },

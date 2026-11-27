@@ -10,7 +10,7 @@ import Testing
 struct AnthropicClientTests {
     func makeClient(_ transport: FakeTransport) -> AnthropicClient {
         AnthropicClient(
-            baseUrl: "https://api.example.com/",
+            baseURL: "https://api.example.com/",
             apiKey: "K",
             model: "claude-test",
             transport: transport,
@@ -98,7 +98,7 @@ struct AnthropicClientTests {
     @Test("makeRequest 會套用用戶端的 model 和 maxTokens")
     func makesRequestWithDefaults() {
         let client = AnthropicClient(
-            baseUrl: "https://x", apiKey: "K", model: "m", maxTokens: 42)
+            baseURL: "https://x", apiKey: "K", model: "m", maxTokens: 42)
         let request = client.makeRequest(system: [.text("S")], messages: [.user("嗨")])
         #expect(request.model == "m")
         #expect(request.maxTokens == 42)

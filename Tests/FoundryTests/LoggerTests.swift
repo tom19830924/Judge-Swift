@@ -32,27 +32,6 @@ struct LoggerTests {
     }
 }
 
-@Suite("錯誤描述")
-struct DescribedErrorTests {
-    struct Custom: DescribedError {
-        var message: String
-    }
-
-    enum Plain: Error {
-        case boom
-    }
-
-    @Test("有描述的錯誤用自己的說明")
-    func usesDescribedMessage() {
-        #expect(errorMessage(Custom(message: "壞掉了")) == "壞掉了")
-    }
-
-    @Test("沒描述的錯誤退回預設字串")
-    func fallsBackForPlainError() {
-        #expect(errorMessage(Plain.boom) == "boom")
-    }
-}
-
 /// 收集 log 的小盒子。測試是同步的，用 class 就夠。
 final class Box: @unchecked Sendable {
     private(set) var lines: [String] = []

@@ -87,7 +87,7 @@ public enum AnthropicProviders {
             SettingField(
                 key: "ANTHROPIC_API_KEY", label: "Anthropic API key", secret: true,
                 hint: "在 console.anthropic.com 取得"),
-            SettingField(key: "baseUrl", label: "API 網址", defaultValue: "https://api.anthropic.com"),
+            SettingField(key: "baseURL", label: "API 網址", defaultValue: "https://api.anthropic.com"),
             SettingField(key: "model", label: "模型", defaultValue: "claude-sonnet-4-5"),
         ],
         create: { try makeModel($0, apiKeyName: "ANTHROPIC_API_KEY") },
@@ -98,7 +98,7 @@ public enum AnthropicProviders {
         displayName: "mixroute（Anthropic Messages 相容閘道）",
         fields: [
             SettingField(key: "MIXROUTE_API_KEY", label: "mixroute API key", secret: true),
-            SettingField(key: "baseUrl", label: "API 網址", defaultValue: "https://api.mixroute.ai"),
+            SettingField(key: "baseURL", label: "API 網址", defaultValue: "https://api.mixroute.ai"),
             SettingField(key: "model", label: "模型", defaultValue: "claude-opus-5"),
         ],
         create: { try makeModel($0, apiKeyName: "MIXROUTE_API_KEY") },
@@ -108,9 +108,9 @@ public enum AnthropicProviders {
 
     static func makeModel(_ settings: Settings, apiKeyName: String) throws -> AnthropicModel {
         let client = AnthropicClient(
-            baseUrl: try requireSetting(settings, "baseUrl"),
-            apiKey: try requireSetting(settings, apiKeyName),
-            model: try requireSetting(settings, "model"),
+            baseURL: try settings.require("baseURL"),
+            apiKey: try settings.require(apiKeyName),
+            model: try settings.require("model"),
         )
         // promptCache 預設開，設 "off" 可以關掉（例如閘道的快取出問題時）
         return AnthropicModel(client: client, promptCache: settings["promptCache"] != "off")

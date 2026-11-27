@@ -1,7 +1,7 @@
 import Foundation
 import Foundry
-import JudgeKit
 import HTTPKit
+import JudgeKit
 
 /// 測試用的假傳輸層：按照預先排好的回應依序回覆，並記下收到的請求。
 public actor FakeTransport: HTTPTransport {

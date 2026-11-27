@@ -8,21 +8,21 @@ public struct TelegramClient: Sendable {
     /// Telegram 一則訊息上限 4096 字元，留一點餘裕
     public static let maxMessageLength = 4000
 
-    public let baseUrl: String
+    public let baseURL: String
     let token: String
     let client: JSONClient
 
     public init(
         token: String,
         transport: any HTTPTransport = URLSessionTransport(),
-        baseUrl: String = "https://api.telegram.org",
+        baseURL: String = "https://api.telegram.org",
     ) {
         self.token = token
-        self.baseUrl = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.client = JSONClient(transport: transport)
     }
 
-    /// 長輪詢拿更新。offset 要填上次拿到的最大 updateId + 1，否則會重複收到。
+    /// 長輪詢拿更新。offset 要填上次拿到的最大 updateID + 1，否則會重複收到。
     /// timeout 是掛在伺服器端等待的秒數，期間沒有新訊息就回空陣列。
     public func getUpdates(
         offset: Int64, timeout: Int = 30, allowedUpdates: [String] = ["message"],
@@ -41,20 +41,20 @@ public struct TelegramClient: Sendable {
 
     /// 送一則訊息。超過長度上限會自動拆成多則，回傳每一則的結果。
     @discardableResult
-    public func sendMessage(chatId: String, text: String) async throws -> [TelegramSentMessage] {
+    public func sendMessage(chatID: String, text: String) async throws -> [TelegramSentMessage] {
         var sent: [TelegramSentMessage] = []
-        for part in chunked(text, max: Self.maxMessageLength) where !part.isEmpty {
+        for part in text.chunked(max: Self.maxMessageLength) where !part.isEmpty {
             sent.append(
                 try await call(
-                    "sendMessage", params: ["chat_id": .string(chatId), "text": .string(part)]))
+                    "sendMessage", params: ["chat_id": .string(chatID), "text": .string(part)]))
         }
         return sent
     }
 
     /// 顯示「正在輸入中」。效果只維持幾秒，要定期重送。
-    public func sendChatAction(chatId: String, action: String = "typing") async throws {
+    public func sendChatAction(chatID: String, action: String = "typing") async throws {
         let _: Bool = try await call(
-            "sendChatAction", params: ["chat_id": .string(chatId), "action": .string(action)])
+            "sendChatAction", params: ["chat_id": .string(chatID), "action": .string(action)])
     }
 
     /// 註冊輸入框旁邊的指令選單。送空陣列就是清掉。
@@ -68,7 +68,7 @@ public struct TelegramClient: Sendable {
     func call<Result: Decodable>(
         _ method: String, params: [String: JSONValue], timeout: TimeInterval = 60,
     ) async throws -> Result {
-        guard let url = URL(string: "\(baseUrl)/bot\(token)/\(method)") else {
+        guard let url = URL(string: "\(baseURL)/bot\(token)/\(method)") else {
             throw HTTPError.transport(message: "Telegram 網址組不出來：\(method)")
         }
         let request = HTTPRequest(

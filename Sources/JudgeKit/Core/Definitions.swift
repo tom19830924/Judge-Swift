@@ -47,6 +47,8 @@ extension [SettingField] {
     ///   - stored: config.json 裡的設定
     ///   - secrets: .env 裡的機密
     ///   - owner: 錯誤訊息裡要顯示的名稱，例如「mixroute」
+    /// - Returns: 每個欄位都有值的完整設定
+    /// - Throws: ``MissingSettings`` 如果有欄位沒有值也沒有預設值
     public func resolve(stored: Settings, secrets: Settings, owner: String) throws -> Settings {
         var settings: Settings = [:]
         var missing: [String] = []
@@ -63,12 +65,15 @@ extension [SettingField] {
     }
 }
 
-/// 從設定值取出必填項。resolve 過的設定不會缺，這裡只是把 optional 拆掉。
-public func requireSetting(_ settings: Settings, _ key: String) throws -> String {
-    guard let value = settings[key], !value.isEmpty else {
-        throw MissingSettings(owner: "設定", labels: [key])
+extension Settings {
+    /// 取出必填項。resolve 過的設定不會缺，這裡只是把 optional 拆掉。
+    /// - Throws: ``MissingSettings`` 如果這個 key 沒有值
+    public func require(_ key: String) throws -> String {
+        guard let value = self[key], !value.isEmpty else {
+            throw MissingSettings(owner: "設定", labels: [key])
+        }
+        return value
     }
-    return value
 }
 
 /// 一個模型服務商的定義：叫什麼、需要哪些設定、怎麼建立用戶端。

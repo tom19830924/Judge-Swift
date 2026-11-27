@@ -9,7 +9,7 @@ struct JudgeCommand {
         do {
             try await Runtime.run(arguments: Array(CommandLine.arguments.dropFirst()))
         } catch {
-            FileHandle.standardError.write(Data((errorMessage(error) + "\n").utf8))
+            FileHandle.standardError.write(Data((error.readableMessage + "\n").utf8))
             exit(1)
         }
     }

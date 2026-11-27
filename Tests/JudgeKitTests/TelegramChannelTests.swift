@@ -14,7 +14,7 @@ struct TelegramChannelTests {
     ) -> TelegramChannel {
         TelegramChannel(
             client: TelegramClient(token: "T", transport: transport),
-            allowedUserIds: allowed,
+            allowedUserIDs: allowed,
             retryDelay: retryDelay,
             logger: .silent,
         )
@@ -22,16 +22,18 @@ struct TelegramChannelTests {
 
     /// 只測轉換邏輯時不需要真的能連線
     func converter(allowed: Set<String> = ["42"]) -> TelegramChannel {
-        TelegramChannel(client: TelegramClient(token: "T"), allowedUserIds: allowed, logger: .silent)
+        TelegramChannel(client: TelegramClient(token: "T"), allowedUserIDs: allowed, logger: .silent)
     }
 
-    func update(userId: Int64 = 42, chatType: String = "private", text: String? = "你好", updateId: Int64 = 1)
+    func update(
+        userID: Int64 = 42, chatType: String = "private", text: String? = "你好", updateID: Int64 = 1
+    )
         -> TelegramUpdate
     {
         TelegramUpdate(
-            updateId: updateId,
+            updateID: updateID,
             message: TelegramMessage(
-                messageId: 7, text: text, from: TelegramUser(id: userId),
+                messageID: 7, text: text, from: TelegramUser(id: userID),
                 chat: TelegramChat(id: 100, type: chatType)),
         )
     }
@@ -40,12 +42,12 @@ struct TelegramChannelTests {
     func acceptsAllowedPrivateMessage() {
         #expect(
             converter().incoming(from: update())
-                == IncomingMessage(chatId: "100", userId: "42", text: "你好"))
+                == IncomingMessage(chatID: "100", userID: "42", text: "你好"))
     }
 
     @Test("白名單外的帳號被擋掉")
     func rejectsUnknownUser() {
-        #expect(converter().incoming(from: update(userId: 99)) == nil)
+        #expect(converter().incoming(from: update(userID: 99)) == nil)
     }
 
     @Test("群組訊息被擋掉")
@@ -61,14 +63,14 @@ struct TelegramChannelTests {
     @Test("送訊息會轉給 SDK")
     func sendsMessage() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":1}}"#)
-        try await makeChannel(transport).send(chatId: "100", text: "嗨")
+        try await makeChannel(transport).send(chatID: "100", text: "嗨")
         #expect(await transport.requests[0].url.path == "/botT/sendMessage")
     }
 
     @Test("typing 會轉給 SDK")
     func sendsTyping() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
-        try await makeChannel(transport).typing(chatId: "100")
+        try await makeChannel(transport).typing(chatID: "100")
         #expect(await transport.requests[0].url.path == "/botT/sendChatAction")
     }
 

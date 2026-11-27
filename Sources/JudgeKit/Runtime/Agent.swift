@@ -43,15 +43,15 @@ public actor Agent {
 
     /// 收到訊息就排進該聊天室的佇列，馬上回來繼續收下一則
     public func handleMessage(_ incoming: IncomingMessage) {
-        let previous = queues[incoming.chatId]?.task
+        let previous = queues[incoming.chatID]?.task
         nextQueueId += 1
         let id = nextQueueId
         let task = Task { [weak self] in
             await previous?.value
             await self?.process(incoming)
-            await self?.finishQueue(chatId: incoming.chatId, id: id)
+            await self?.finishQueue(chatID: incoming.chatID, id: id)
         }
-        queues[incoming.chatId] = Queued(id: id, task: task)
+        queues[incoming.chatID] = Queued(id: id, task: task)
     }
 
     /// 等所有排隊中的訊息處理完（測試用）
@@ -62,67 +62,67 @@ public actor Agent {
     }
 
     /// 佇列尾端還是自己時才清掉，不然會把後面排進來的工作弄丟
-    func finishQueue(chatId: String, id: Int) {
-        if queues[chatId]?.id == id { queues[chatId] = nil }
+    func finishQueue(chatID: String, id: Int) {
+        if queues[chatID]?.id == id { queues[chatID] = nil }
     }
 
     func process(_ incoming: IncomingMessage) async {
-        let chatId = incoming.chatId
+        let chatID = incoming.chatID
         let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("/") {
-            await runCommand(text, chatId: chatId)
+            await runCommand(text, chatID: chatID)
             return
         }
 
-        var history = histories[chatId] ?? []
+        var history = histories[chatID] ?? []
         history.append(.user(text))
-        let typing = startTyping(chatId: chatId)
+        let typing = startTyping(chatID: chatID)
         defer { typing.cancel() }
 
         do {
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history))
-            if let usage = response.usage { logger.log(tag: chatId, usageText(usage)) }
+            if let usage = response.usage { logger.log(tag: chatID, usage.summary) }
 
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if reply.isEmpty {
                 // 空回應不留進歷史，否則下一輪會送出空訊息被 API 拒絕
-                histories[chatId] = trimmed(history)
+                histories[chatID] = trimmed(history)
                 try await channel.send(
-                    chatId: chatId, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
+                    chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return
             }
 
             history.append(.assistant(reply))
-            histories[chatId] = trimmed(history)
-            try await channel.send(chatId: chatId, text: reply)
+            histories[chatID] = trimmed(history)
+            try await channel.send(chatID: chatID, text: reply)
         } catch {
             // 這一輪失敗就不把用戶訊息留在歷史裡，下次重問才不會帶著半截對話
-            try? await channel.send(chatId: chatId, text: "出錯了：\(errorMessage(error))")
+            try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
         }
     }
 
-    func runCommand(_ text: String, chatId: String) async {
+    func runCommand(_ text: String, chatID: String) async {
         let name = text.split(separator: " ").first.map(String.init) ?? text
         switch name {
         case "/new":
-            histories[chatId] = []
-            try? await channel.send(chatId: chatId, text: "已開始新的一段對話。")
+            histories[chatID] = []
+            try? await channel.send(chatID: chatID, text: "已開始新的一段對話。")
         case "/status":
-            let count = histories[chatId]?.count ?? 0
-            try? await channel.send(chatId: chatId, text: "模型：\(model.model)\n這段對話 \(count) 則訊息")
+            let count = histories[chatID]?.count ?? 0
+            try? await channel.send(chatID: chatID, text: "模型：\(model.model)\n這段對話 \(count) 則訊息")
         default:
-            try? await channel.send(chatId: chatId, text: "不認識的指令：\(name)")
+            try? await channel.send(chatID: chatID, text: "不認識的指令：\(name)")
         }
     }
 
     /// 推論期間持續顯示「正在輸入中」，效果只維持幾秒所以要定期重送
-    func startTyping(chatId: String) -> Task<Void, Never> {
+    func startTyping(chatID: String) -> Task<Void, Never> {
         let channel = channel
         let interval = typingInterval
         return Task {
             while !Task.isCancelled {
-                try? await channel.typing(chatId: chatId)
+                try? await channel.typing(chatID: chatID)
                 do { try await Task.sleep(for: interval) } catch { return }
             }
         }

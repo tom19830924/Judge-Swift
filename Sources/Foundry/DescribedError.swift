@@ -7,11 +7,13 @@ public protocol DescribedError: Error {
     var message: String { get }
 }
 
-/// 把任何錯誤轉成可讀的一行字
-public func errorMessage(_ error: any Error) -> String {
-    switch error {
-    case let error as any DescribedError: return error.message
-    case let error as URLError: return error.localizedDescription
-    default: return "\(error)"
+extension Error {
+    /// 轉成可讀的一行字。有 ``DescribedError`` 就用它的說明，否則退回系統或預設的字串。
+    public var readableMessage: String {
+        switch self {
+        case let error as any DescribedError: return error.message
+        case let error as URLError: return error.localizedDescription
+        default: return "\(self)"
+        }
     }
 }

@@ -41,6 +41,18 @@ public struct Usage: Sendable, Hashable {
         self.cacheWriteTokens = cacheWriteTokens
         self.cacheReadTokens = cacheReadTokens
     }
+
+    /// 這次第一次送、也沒寫進快取的部分
+    public var freshTokens: Int { inputTokens - cacheReadTokens - cacheWriteTokens }
+
+    /// 這次實際新算的量（輸入扣掉快取讀，再加上輸出），用來看快取有沒有在省錢
+    public var uncachedTokens: Int { inputTokens - cacheReadTokens + outputTokens }
+
+    /// 寫進 log 的一行摘要
+    public var summary: String {
+        "用量：輸入 \(inputTokens)（快取讀 \(cacheReadTokens)、寫 \(cacheWriteTokens)、未快取 \(freshTokens)），"
+            + "輸出 \(outputTokens)，新 \(uncachedTokens)"
+    }
 }
 
 public struct ModelRequest: Sendable {

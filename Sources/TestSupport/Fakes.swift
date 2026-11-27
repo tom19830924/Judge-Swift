@@ -3,7 +3,7 @@ import JudgeKit
 
 /// 測試用的假通訊軟體：記下送出的訊息，可以餵入預先排好的來訊。
 public actor FakeChannel: Channel {
-    public private(set) var sent: [(chatId: String, text: String)] = []
+    public private(set) var sent: [(chatID: String, text: String)] = []
     public private(set) var typingCount = 0
     private var incoming: [IncomingMessage]
 
@@ -16,11 +16,11 @@ public actor FakeChannel: Channel {
         incoming = []
     }
 
-    public func send(chatId: String, text: String) async throws {
-        sent.append((chatId, text))
+    public func send(chatID: String, text: String) async throws {
+        sent.append((chatID, text))
     }
 
-    public func typing(chatId: String) async throws {
+    public func typing(chatID: String) async throws {
         typingCount += 1
     }
 

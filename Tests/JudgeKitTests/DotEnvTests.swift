@@ -42,24 +42,3 @@ struct DotEnvTests {
         #expect(DotEnv.load(from: "/tmp/definitely-not-here-\(UUID().uuidString)").isEmpty)
     }
 }
-
-@Suite("system prompt")
-struct SystemPromptTests {
-    @Test("身分放在最前面，後面接通用規則")
-    func putsIdentityFirst() {
-        let prompt = buildSystemPrompt(identity: "  你是 judge-dev  ", channelName: "Telegram")
-        #expect(prompt.hasPrefix("你是 judge-dev\n\n## 回覆"))
-        #expect(prompt.contains("用戶透過 Telegram 跟你對話"))
-    }
-
-    @Test("沒有身分時不會留下空白段落")
-    func handlesEmptyIdentity() {
-        let prompt = buildSystemPrompt(identity: "   \n", channelName: "Telegram")
-        #expect(prompt.hasPrefix("## 回覆"))
-    }
-
-    @Test("讀不到 IDENTITY.md 就當作空的")
-    func missingIdentityFile() {
-        #expect(readIdentity(at: "/tmp/no-such-identity-\(UUID().uuidString).md") == "")
-    }
-}

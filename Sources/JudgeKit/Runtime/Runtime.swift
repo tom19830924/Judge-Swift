@@ -57,7 +57,7 @@ public enum Runtime {
         let identityPath = paths.identity
         let channelName = channelKind.displayName
         let agent = Agent(model: model, channel: channel, logger: logger) {
-            buildSystemPrompt(identity: readIdentity(at: identityPath), channelName: channelName)
+            SystemPrompt(identityPath: identityPath, channelName: channelName).text
         }
 
         return Launch(

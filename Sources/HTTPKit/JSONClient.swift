@@ -11,7 +11,9 @@ public struct JSONClient: Sendable {
     }
 
     /// 送出請求並把回應解成 Value。2xx 以外會丟 HTTPError.status，由呼叫端判斷要不要特別處理。
-    public func send<Value: Decodable>(_ request: HTTPRequest, as type: Value.Type = Value.self) async throws -> Value {
+    public func send<Value: Decodable>(
+        _ request: HTTPRequest, as type: Value.Type = Value.self
+    ) async throws -> Value {
         let response = try await sendRaw(request)
         do {
             return try JSONDecoder().decode(Value.self, from: response.body)

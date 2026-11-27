@@ -17,10 +17,10 @@ struct AgentTests {
         let model = FakeModel(reply: "你好")
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
-        #expect(await channel.sent.map(\.chatId) == ["1"])
+        #expect(await channel.sent.map(\.chatID) == ["1"])
         #expect(await channel.sentTexts == ["你好"])
         let request = await model.requests[0]
         #expect(request.system == "系統提示")
@@ -32,8 +32,8 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "A"))
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
         await agent.drain()
 
         let second = await model.requests[1]
@@ -45,9 +45,9 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatId: "2", userId: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "B"))
         await agent.drain()
 
         #expect(await model.requests[1].messages == [.user("B")])
@@ -59,7 +59,7 @@ struct AgentTests {
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel, maxHistory: 2)
         for text in ["A", "B", "C"] {
-            await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: text))
+            await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
             await agent.drain()
         }
         // 存回去時留最後 2 則（上一輪的問答），加上這次的新訊息共 3 則
@@ -71,11 +71,11 @@ struct AgentTests {
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了")), .text("好")])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("炸了"))
 
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
         await agent.drain()
         #expect(await model.requests[1].messages == [.user("B")])
     }
@@ -87,7 +87,7 @@ struct AgentTests {
         ])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("max_tokens"))
     }
@@ -97,11 +97,11 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "/new"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/new"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
         await agent.drain()
 
         #expect(await model.requests.count == 2)
@@ -113,9 +113,9 @@ struct AgentTests {
         let model = FakeModel(model: "m-1", replies: [.text("一")])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "/status"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
         await agent.drain()
         #expect(await channel.sentTexts[1].contains("m-1"))
         #expect(await channel.sentTexts[1].contains("2 則"))
@@ -126,7 +126,7 @@ struct AgentTests {
         let model = FakeModel(replies: [])
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "/nope"))
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/nope"))
         await agent.drain()
         #expect(await model.requests.isEmpty)
         #expect(await channel.sentTexts[0].contains("/nope"))
@@ -138,7 +138,7 @@ struct AgentTests {
         let channel = FakeChannel()
         let agent = makeAgent(model: model, channel: channel)
         for text in ["A", "B", "C"] {
-            await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: text))
+            await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
         }
         await agent.drain()
         #expect(await channel.sentTexts == ["一", "二", "三"])

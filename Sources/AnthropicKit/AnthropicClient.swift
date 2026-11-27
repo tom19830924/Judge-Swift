@@ -6,7 +6,7 @@ import HTTPKit
 /// 這是一個獨立的 SDK：不認識任何代理人的概念，換個專案也能直接用。
 public struct AnthropicClient: Sendable {
     public let model: String
-    public let baseUrl: String
+    public let baseURL: String
     let apiKey: String
     let maxTokens: Int
     let client: JSONClient
@@ -14,7 +14,7 @@ public struct AnthropicClient: Sendable {
     let timeout: TimeInterval
 
     public init(
-        baseUrl: String,
+        baseURL: String,
         apiKey: String,
         model: String,
         maxTokens: Int = 16_000,
@@ -22,7 +22,7 @@ public struct AnthropicClient: Sendable {
         transport: any HTTPTransport = URLSessionTransport(),
         retry: RetryPolicy = .default,
     ) {
-        self.baseUrl = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
+        self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.apiKey = apiKey
         self.model = model
         self.maxTokens = maxTokens
@@ -32,8 +32,8 @@ public struct AnthropicClient: Sendable {
 
     /// POST /v1/messages
     public func send(_ request: AnthropicRequest) async throws -> AnthropicResponse {
-        guard let url = URL(string: "\(baseUrl)/v1/messages") else {
-            throw HTTPError.transport(message: "網址組不出來：\(baseUrl)")
+        guard let url = URL(string: "\(baseURL)/v1/messages") else {
+            throw HTTPError.transport(message: "網址組不出來：\(baseURL)")
         }
         let httpRequest = HTTPRequest(
             method: "POST",
@@ -54,7 +54,8 @@ public struct AnthropicClient: Sendable {
     }
 
     /// 用這個用戶端的 model 和 maxTokens 組一個請求，省得每次都填
-    public func makeRequest(system: [AnthropicContentBlock], messages: [AnthropicMessage]) -> AnthropicRequest {
+    public func makeRequest(system: [AnthropicContentBlock], messages: [AnthropicMessage]) -> AnthropicRequest
+    {
         AnthropicRequest(model: model, maxTokens: maxTokens, system: system, messages: messages)
     }
 

@@ -10,9 +10,9 @@ struct RuntimeTests {
     func withAgent(
         name: String = "demo",
         config: String = #"""
-            {"provider":{"id":"mixroute","settings":{"model":"claude-test"}},
-             "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
-            """#,
+        {"provider":{"id":"mixroute","settings":{"model":"claude-test"}},
+         "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
+        """#,
         env: String = "MIXROUTE_API_KEY=K\nTELEGRAM_BOT_TOKEN=T\n",
         identity: String? = nil,
         _ body: (String) throws -> Void,

@@ -12,7 +12,7 @@ struct AnthropicModelTests {
     func makeModel(_ transport: FakeTransport, promptCache: Bool = true) -> AnthropicModel {
         AnthropicModel(
             client: AnthropicClient(
-                baseUrl: "https://x", apiKey: "K", model: "claude-test",
+                baseURL: "https://x", apiKey: "K", model: "claude-test",
                 transport: transport, retry: .none),
             promptCache: promptCache,
         )
@@ -104,19 +104,19 @@ struct AnthropicProvidersTests {
         }
     }
 
-    @Test("baseUrl 有預設值，不填也能建")
+    @Test("baseURL 有預設值，不填也能建")
     func hasDefaultBaseUrl() throws {
         let provider = AnthropicProviders.mixroute
         let settings = try provider.fields.resolve(
             stored: [:], secrets: ["MIXROUTE_API_KEY": "K"], owner: "mixroute")
-        #expect(settings["baseUrl"]?.contains("mixroute") == true)
+        #expect(settings["baseURL"]?.contains("mixroute") == true)
         #expect(settings["model"]?.isEmpty == false)
     }
 
     @Test("promptCache 設 off 就不標快取斷點")
     func canDisablePromptCache() throws {
         let model = try AnthropicProviders.makeModel(
-            ["baseUrl": "https://x", "model": "m", "K": "k", "promptCache": "off"], apiKeyName: "K")
+            ["baseURL": "https://x", "model": "m", "K": "k", "promptCache": "off"], apiKeyName: "K")
         #expect(!model.promptCache)
     }
 }
