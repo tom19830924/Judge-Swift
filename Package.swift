@@ -12,8 +12,8 @@ let package = Package(
     targets: [
         // 與服務商、通訊軟體無關的共用型別
         .target(name: "JudgeCore", swiftSettings: shared),
-        // HTTP 傳輸層，不認識 Judge 的概念
-        .target(name: "JudgeNet", swiftSettings: shared),
+        // HTTP 傳輸層，不認識 Judge 的概念（只用 Core 的錯誤協定）
+        .target(name: "JudgeNet", dependencies: ["JudgeCore"], swiftSettings: shared),
         // Telegram 通訊軟體
         .target(name: "TelegramKit", dependencies: ["JudgeCore", "JudgeNet"], swiftSettings: shared),
         // Anthropic Messages API 格式的模型服務商
@@ -21,7 +21,7 @@ let package = Package(
         // 設定、組裝、對話迴圈（放 library 才測得到）
         .target(
             name: "JudgeRuntime",
-            dependencies: ["JudgeCore", "JudgeNet", "TelegramKit", "AnthropicKit"],
+            dependencies: ["JudgeCore", "TelegramKit", "AnthropicKit"],
             swiftSettings: shared,
         ),
         // 進入點，只負責呼叫 JudgeRuntime

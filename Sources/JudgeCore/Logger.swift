@@ -1,8 +1,7 @@
 import Foundation
-import JudgeCore
 
 /// 輸出 log。格式是「[聊天室] 內容」，方便在 log 裡追同一個對話。
-/// 寫法可以替換，測試時改成收進陣列就不會印出來。
+/// 寫法可以替換：正式跑用 standard，測試用 silent 或自己收集起來。
 public struct Logger: Sendable {
     public var write: @Sendable (String) -> Void
 
@@ -15,6 +14,7 @@ public struct Logger: Sendable {
         print($0)
         fflush(stdout)
     }
+
     /// 什麼都不做
     public static let silent = Logger { _ in }
 

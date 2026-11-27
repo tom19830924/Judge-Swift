@@ -20,17 +20,21 @@ struct ConfigTests {
                 .write(toFile: path, atomically: true, encoding: .utf8)
             let config = try Config.load(from: path)
             #expect(config.provider.id == "mixroute")
-            #expect(try config.setting(\.provider, "model") == "m")
-            #expect(try config.setting(\.channel, "allowedUserIds") == "1")
+            #expect(config.provider.settings["model"] == "m")
+            #expect(config.channel.settings["allowedUserIds"] == "1")
         }
     }
 
-    @Test("缺設定值時用預設值，沒預設值就報錯")
-    func settingFallback() throws {
-        let config = Config(
-            provider: .init(id: "mixroute", settings: [:]), channel: .init(id: "telegram"))
-        #expect(try config.setting(\.provider, "baseUrl", default: "https://x") == "https://x")
-        #expect(throws: RuntimeError.self) { try config.setting(\.provider, "model") }
+    @Test("寫出去再讀回來內容一樣")
+    func roundTrip() throws {
+        try withTempDir { dir in
+            let path = dir + "/config.json"
+            let config = Config(
+                provider: .init(id: "mixroute", settings: ["model": "m"]),
+                channel: .init(id: "telegram", settings: ["allowedUserIds": "1"]))
+            try config.save(to: path)
+            #expect(try Config.load(from: path) == config)
+        }
     }
 
     @Test("檔案不存在或格式壞掉時訊息講清楚哪個檔")

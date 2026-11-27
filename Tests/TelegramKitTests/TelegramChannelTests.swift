@@ -9,7 +9,12 @@ import Testing
 @Suite("TelegramChannel")
 struct TelegramChannelTests {
     func makeChannel(_ transport: FakeTransport, allowed: Set<String> = ["42"]) -> TelegramChannel {
-        TelegramChannel(token: "T", allowedUserIds: allowed, transport: transport)
+        TelegramChannel(token: "T", allowedUserIds: allowed, transport: transport, logger: .silent)
+    }
+
+    /// 只測轉換邏輯時不需要真的能連線
+    func converter(allowed: Set<String> = ["42"]) -> TelegramChannel {
+        TelegramChannel(token: "T", allowedUserIds: allowed, logger: .silent)
     }
 
     func update(userId: Int64 = 42, chatType: String = "private", text: String? = "你好", updateId: Int64 = 1)
@@ -25,23 +30,23 @@ struct TelegramChannelTests {
 
     @Test("白名單內的私訊會被轉成內部訊息")
     func acceptsAllowedPrivateMessage() {
-        let incoming = TelegramChannel.incoming(from: update(), allowedUserIds: ["42"])
+        let incoming = converter().incoming(from: update())
         #expect(incoming == IncomingMessage(chatId: "100", userId: "42", text: "你好"))
     }
 
     @Test("白名單外的帳號被擋掉")
     func rejectsUnknownUser() {
-        #expect(TelegramChannel.incoming(from: update(userId: 99), allowedUserIds: ["42"]) == nil)
+        #expect(converter().incoming(from: update(userId: 99)) == nil)
     }
 
     @Test("群組訊息被擋掉")
     func rejectsGroupChat() {
-        #expect(TelegramChannel.incoming(from: update(chatType: "group"), allowedUserIds: ["42"]) == nil)
+        #expect(converter().incoming(from: update(chatType: "group")) == nil)
     }
 
     @Test("沒有文字的訊息（貼圖、照片）忽略")
     func ignoresNonText() {
-        #expect(TelegramChannel.incoming(from: update(text: nil), allowedUserIds: ["42"]) == nil)
+        #expect(converter().incoming(from: update(text: nil)) == nil)
     }
 
     @Test("送訊息會打 sendMessage，帶上 chat_id 和內容")
@@ -115,7 +120,7 @@ struct TelegramChannelTests {
             .json(#"{"ok":true,"result":[]}"#),
         ])
         let channel = TelegramChannel(
-            token: "T", allowedUserIds: ["42"], transport: transport, retryDelay: .zero)
+            token: "T", allowedUserIds: ["42"], transport: transport, retryDelay: .zero, logger: .silent)
         let task = Task { try await channel.start { _ in } }
         try await waitUntil { await transport.requestCount >= 2 }
         task.cancel()

@@ -1,6 +1,5 @@
 import Foundation
 import JudgeCore
-import JudgeNet
 
 /// 對話迴圈：收到訊息 → 加進這個聊天室的歷史 → 問模型 → 回覆。
 /// 第一版沒有工具、沒有持久化，重啟後對話從頭開始。
@@ -17,6 +16,8 @@ public actor Agent {
     var nextQueueId = 0
     /// 歷史最多留幾則，超過就丟掉最舊的（第一版的簡單防爆機制）
     let maxHistory: Int
+    /// 多久重送一次「正在輸入中」。Telegram 的效果只維持幾秒，所以要比那個短。
+    let typingInterval: Duration
 
     /// 排隊中的處理工作。id 用來判斷佇列尾端是不是還是自己（Task 不是物件，不能比對身分）
     struct Queued {
@@ -28,12 +29,14 @@ public actor Agent {
         model: any ModelClient,
         channel: any Channel,
         maxHistory: Int = 100,
+        typingInterval: Duration = .seconds(4),
         logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
     ) {
         self.model = model
         self.channel = channel
         self.maxHistory = maxHistory
+        self.typingInterval = typingInterval
         self.logger = logger
         self.systemPrompt = systemPrompt
     }
@@ -116,10 +119,11 @@ public actor Agent {
     /// 推論期間持續顯示「正在輸入中」，效果只維持幾秒所以要定期重送
     func startTyping(chatId: String) -> Task<Void, Never> {
         let channel = channel
+        let interval = typingInterval
         return Task {
             while !Task.isCancelled {
                 try? await channel.typing(chatId: chatId)
-                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                do { try await Task.sleep(for: interval) } catch { return }
             }
         }
     }

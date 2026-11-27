@@ -3,7 +3,7 @@ import JudgeCore
 
 /// 程式進入點的實作：解析參數、讀設定、組裝、開始收訊息。
 public enum Runtime {
-    public static func run(arguments: [String]) async throws {
+    public static func run(arguments: [String], logger: Logger = .standard) async throws {
         let home = try AgentPaths.resolveHome()
         guard let name = arguments.first, !name.hasPrefix("-") else {
             throw RuntimeError.message("用法：judge <代理人名稱>\n\(agentsHint(home: home))")
@@ -13,15 +13,23 @@ public enum Runtime {
             throw RuntimeError.message("找不到代理人「\(name)」（\(paths.dir)）\n\(agentsHint(home: home))")
         }
 
-        // 只讀代理人資料夾的 .env，專案根目錄的 .env 不讀
-        DotEnv.load(from: paths.env)
+        // 只讀代理人資料夾的 .env，機密直接傳給需要的人，不寫進程序的環境變數
+        let secrets = DotEnv.load(from: paths.env)
         let config = try Config.load(from: paths.config)
-        let model = try Assembly.makeModel(config: config)
-        let channel = try Assembly.makeChannel(config: config)
-        let channelName = Assembly.channelName(id: config.channel.id)
+
+        let provider = try Registry.provider(id: config.provider.id)
+        let channelKind = try Registry.channel(id: config.channel.id)
+        let model = try provider.create(
+            provider.fields.resolve(
+                stored: config.provider.settings, secrets: secrets, owner: provider.displayName))
+        let channel = try channelKind.create(
+            channelKind.fields.resolve(
+                stored: config.channel.settings, secrets: secrets, owner: channelKind.displayName),
+            logger,
+        )
 
         let identityPath = paths.identity
-        let logger = Logger.standard
+        let channelName = channelKind.displayName
         let agent = Agent(model: model, channel: channel, logger: logger) {
             buildSystemPrompt(identity: readIdentity(at: identityPath), channelName: channelName)
         }

@@ -116,17 +116,6 @@ public struct AnthropicClient: ModelClient {
     }
 }
 
-public enum ModelError: Error, CustomStringConvertible {
-    /// 對話超過模型的上下文上限，API 拒絕了
-    case contextTooLong(detail: String)
-
-    public var description: String {
-        switch self {
-        case .contextTooLong(let detail): return "對話超過模型的上下文上限：\(detail)"
-        }
-    }
-}
-
 /// 從 400 的錯誤內容判斷是不是上下文超長
 public func isContextTooLong(_ detail: String) -> Bool {
     let patterns = [

@@ -1,13 +1,15 @@
 import Foundation
+import JudgeCore
 
 /// 代理人資料夾的設定檔（config.json）。
 /// 機密不放這裡，放同資料夾的 .env。
 public struct Config: Codable, Sendable, Equatable {
+    /// 選了哪個服務商 / 通訊軟體，以及它的非機密設定
     public struct Selection: Codable, Sendable, Equatable {
         public var id: String
-        public var settings: [String: String]
+        public var settings: Settings
 
-        public init(id: String, settings: [String: String] = [:]) {
+        public init(id: String, settings: Settings = [:]) {
             self.id = id
             self.settings = settings
         }
@@ -35,20 +37,18 @@ public struct Config: Codable, Sendable, Equatable {
         }
     }
 
-    /// 取設定值，沒有就用預設值；兩者都沒有就報錯
-    public func setting(_ keyPath: KeyPath<Config, Selection>, _ key: String, default fallback: String? = nil) throws -> String {
-        let value = self[keyPath: keyPath].settings[key] ?? fallback
-        guard let value, !value.isEmpty else {
-            throw RuntimeError.message("設定檔缺少 \(self[keyPath: keyPath].id) 的 \(key)")
-        }
-        return value
+    public func save(to path: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(self)
+        try (data + Data("\n".utf8)).write(to: URL(fileURLWithPath: path))
     }
 }
 
-public enum RuntimeError: Error, CustomStringConvertible {
+public enum RuntimeError: DescribedError {
     case message(String)
 
-    public var description: String {
+    public var message: String {
         switch self {
         case .message(let text): return text
         }

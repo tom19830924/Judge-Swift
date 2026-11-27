@@ -114,7 +114,7 @@ struct AnthropicClientTests {
             _ = try await makeClient(transport).complete(ModelRequest(system: "S", messages: [.user("嗨")]))
             Issue.record("應該要丟錯")
         } catch let error as ModelError {
-            #expect("\(error)".contains("上下文上限"))
+            #expect(error.message.contains("上下文上限"))
         }
     }
 

@@ -16,6 +16,7 @@ public struct TelegramChannel: Channel {
     let baseUrl: String
     /// 收訊息失敗後等多久再試
     let retryDelay: Duration
+    let logger: Logger
 
     public init(
         token: String,
@@ -23,6 +24,7 @@ public struct TelegramChannel: Channel {
         transport: any HTTPTransport = URLSessionTransport(),
         baseUrl: String = "https://api.telegram.org",
         retryDelay: Duration = .seconds(3),
+        logger: Logger = .standard,
     ) {
         self.token = token
         self.allowedUserIds = allowedUserIds
@@ -30,6 +32,7 @@ public struct TelegramChannel: Channel {
         self.client = JSONClient(transport: transport)
         self.baseUrl = baseUrl.hasSuffix("/") ? String(baseUrl.dropLast()) : baseUrl
         self.retryDelay = retryDelay
+        self.logger = logger
     }
 
     public func start(onMessage: @escaping @Sendable (IncomingMessage) async -> Void) async throws {
@@ -48,14 +51,13 @@ public struct TelegramChannel: Channel {
                 )
                 for update in updates {
                     offset = update.updateId + 1
-                    guard let incoming = Self.incoming(from: update, allowedUserIds: allowedUserIds) else { continue }
+                    guard let incoming = incoming(from: update) else { continue }
                     await onMessage(incoming)
                 }
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                FileHandle.standardError.write(
-                    Data("Telegram 收訊息失敗，重試中：\(errorMessage(error))\n".utf8))
+                logger.log("Telegram 收訊息失敗，重試中：\(errorMessage(error))")
                 try await Task.sleep(for: retryDelay)
             }
         }
@@ -78,11 +80,11 @@ public struct TelegramChannel: Channel {
     }
 
     /// 把一筆 update 轉成內部訊息；不該處理的（非私訊、不在白名單、沒有文字）回 nil
-    static func incoming(from update: TelegramUpdate, allowedUserIds: Set<String>) -> IncomingMessage? {
+    func incoming(from update: TelegramUpdate) -> IncomingMessage? {
         guard let message = update.message, let text = message.text, let from = message.from else { return nil }
         let userId = String(from.id)
         guard message.chat.type == "private", allowedUserIds.contains(userId) else {
-            FileHandle.standardError.write(Data("忽略：帳號 \(userId)，聊天類型 \(message.chat.type)\n".utf8))
+            logger.log("忽略：帳號 \(userId)，聊天類型 \(message.chat.type)")
             return nil
         }
         return IncomingMessage(chatId: String(message.chat.id), userId: userId, text: text)
@@ -111,10 +113,10 @@ public struct TelegramChannel: Channel {
     }
 }
 
-public enum TelegramError: Error, CustomStringConvertible {
+public enum TelegramError: DescribedError {
     case apiFailed(method: String, description: String)
 
-    public var description: String {
+    public var message: String {
         switch self {
         case .apiFailed(let method, let description): return "Telegram \(method) 失敗：\(description)"
         }
