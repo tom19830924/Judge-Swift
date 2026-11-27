@@ -19,16 +19,17 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 - log 以一輪推論為單位，含時間、步數、token 用量、工具名稱與摘要。
 - 測試 220 個左右全綠，lint 乾淨。
 
-## 最後一步做了什麼（還沒經過真機測試）
+## 最後一步做了什麼
 
-`5f656c2` 加了 ask 工具，用戶正要實測。需要留意的點：
+`5f656c2` 加了 ask 工具，已在 Telegram 真機實測過：按鈕會出現、按下去等同用戶傳出那段文字、
+原訊息被改寫成「問題 → 選項」並移除按鈕。需要留意的點：
 
 - 按鈕的 `callback_data` 直接放選項文字（無狀態、重啟後舊按鈕仍可按），
   所以選項有 64 bytes 上限、最多 6 個，超過直接報錯給模型。
 - `Tool.endsTurn` 為 true 時，工具結果補進歷史後這一輪就結束，不再追問模型。
 - 按下按鈕後會把原訊息改寫成「問題 → 選項」並移除按鈕。
 
-實測如果有問題，優先看 `TelegramChannel.swift` 的 callback 處理和 `Agent.runTurn` 的
+日後這一塊出問題，優先看 `TelegramChannel.swift` 的 callback 處理和 `Agent.runTurn` 的
 `endsTurn` 分支。
 
 ## 已知的缺口（還沒做，不是 bug）
