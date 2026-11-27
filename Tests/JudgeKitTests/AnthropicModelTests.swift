@@ -5,7 +5,7 @@ import HTTPKit
 import TestSupport
 import Testing
 
-@testable import Judge
+@testable import JudgeKit
 
 @Suite("Anthropic 轉接器")
 struct AnthropicModelTests {

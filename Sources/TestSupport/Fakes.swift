@@ -1,5 +1,5 @@
 import Foundation
-import Judge
+import JudgeKit
 
 /// 測試用的假通訊軟體：記下送出的訊息，可以餵入預先排好的來訊。
 public actor FakeChannel: Channel {

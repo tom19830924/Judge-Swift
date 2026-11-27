@@ -1,10 +1,10 @@
 import Foundation
 import Foundry
-import Judge
+import JudgeKit
 import TestSupport
 import Testing
 
-@testable import Judge
+@testable import JudgeKit
 
 /// 把 log 收進陣列，測試時用來檢查輸出了什麼
 actor LogCollector {

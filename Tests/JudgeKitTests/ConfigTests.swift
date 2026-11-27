@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import Judge
+@testable import JudgeKit
 
 @Suite("設定與路徑")
 struct ConfigTests {

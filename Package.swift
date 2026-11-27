@@ -9,6 +9,17 @@ let shared: [SwiftSetting] = [
 let package = Package(
     name: "Judge",
     platforms: [.macOS(.v15)],
+    // products 是這個 package 對外提供的東西：executable 是可以執行的指令，
+    // library 是別的 package 可以 import 的模組。沒列進來的 target 只有內部用得到。
+    products: [
+        .executable(name: "judge", targets: ["judge"]),
+        .library(name: "JudgeKit", targets: ["JudgeKit"]),
+        // 通用元件單獨提供，換個專案也能只拿這兩個
+        .library(name: "Foundry", targets: ["Foundry"]),
+        .library(name: "HTTPKit", targets: ["HTTPKit"]),
+        .library(name: "AnthropicKit", targets: ["AnthropicKit"]),
+        .library(name: "TelegramKit", targets: ["TelegramKit"]),
+    ],
     targets: [
         // ---- 通用元件：跟 Judge 無關，整包搬去別的專案也能用 ----
         // 基礎材料：錯誤描述、log、文字處理、任意 JSON
@@ -23,16 +34,16 @@ let package = Package(
         // ---- Judge 本體：裡面用資料夾分 Core / Runtime / Adapters ----
         // Adapters 負責把外部 SDK 接到 Core 的協定上，SDK 本身不用認識 Judge
         .target(
-            name: "Judge",
+            name: "JudgeKit",
             dependencies: ["Foundry", "HTTPKit", "AnthropicKit", "TelegramKit"],
             swiftSettings: shared,
         ),
-        // 進入點，只負責呼叫 Judge
-        .executableTarget(name: "JudgeCLI", dependencies: ["Judge"], swiftSettings: shared),
+        // 進入點，只負責呼叫 JudgeKit。邏輯放 library 才測得到，所以這裡只有幾行。
+        .executableTarget(name: "judge", dependencies: ["JudgeKit"], swiftSettings: shared),
 
         // ---- 測試 ----
         // 測試用的假物件（假的 HTTP 傳輸、假的通訊軟體和模型）
-        .target(name: "TestSupport", dependencies: ["Foundry", "HTTPKit", "Judge"], swiftSettings: shared),
+        .target(name: "TestSupport", dependencies: ["Foundry", "HTTPKit", "JudgeKit"], swiftSettings: shared),
 
         .testTarget(name: "FoundryTests", dependencies: ["Foundry"], swiftSettings: shared),
         .testTarget(name: "HTTPKitTests", dependencies: ["HTTPKit", "TestSupport"], swiftSettings: shared),
@@ -40,6 +51,6 @@ let package = Package(
             name: "AnthropicKitTests", dependencies: ["AnthropicKit", "TestSupport"], swiftSettings: shared),
         .testTarget(
             name: "TelegramKitTests", dependencies: ["TelegramKit", "TestSupport"], swiftSettings: shared),
-        .testTarget(name: "JudgeTests", dependencies: ["Judge", "TestSupport"], swiftSettings: shared),
+        .testTarget(name: "JudgeKitTests", dependencies: ["JudgeKit", "TestSupport"], swiftSettings: shared),
     ]
 )

@@ -3,8 +3,34 @@ import Foundry
 
 /// 程式進入點的實作：解析參數、讀設定、組裝、開始收訊息。
 public enum Runtime {
-    public static func run(arguments: [String], logger: Logger = .standard) async throws {
-        let home = try AgentPaths.resolveHome()
+    /// 組好但還沒開始跑的代理人。拆出來是為了讓「準備」可以單獨測試，不用真的連線。
+    public struct Launch: Sendable {
+        public var agent: Agent
+        public var channel: any Channel
+        /// 啟動時要報告的一行訊息
+        public var banner: String
+    }
+
+    public static func run(
+        arguments: [String],
+        cwd: String = FileManager.default.currentDirectoryPath,
+        logger: Logger = .standard,
+    ) async throws {
+        let launch = try prepare(arguments: arguments, cwd: cwd, logger: logger)
+        logger.log(launch.banner)
+        let agent = launch.agent
+        try await launch.channel.start { incoming in
+            await agent.handleMessage(incoming)
+        }
+    }
+
+    /// 解析參數、讀設定、組裝出代理人。不會發出任何網路請求。
+    public static func prepare(
+        arguments: [String],
+        cwd: String = FileManager.default.currentDirectoryPath,
+        logger: Logger = .standard,
+    ) throws -> Launch {
+        let home = try AgentPaths.resolveHome(cwd: cwd)
         guard let name = arguments.first, !name.hasPrefix("-") else {
             throw RuntimeError.message("用法：judge <代理人名稱>\n\(agentsHint(home: home))")
         }
@@ -34,12 +60,12 @@ public enum Runtime {
             buildSystemPrompt(identity: readIdentity(at: identityPath), channelName: channelName)
         }
 
-        // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
-        logger.log("Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）")
-
-        try await channel.start { incoming in
-            await agent.handleMessage(incoming)
-        }
+        return Launch(
+            agent: agent,
+            channel: channel,
+            // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
+            banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）",
+        )
     }
 
     static func agentsHint(home: String) -> String {

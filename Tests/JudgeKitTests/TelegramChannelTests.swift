@@ -5,7 +5,7 @@ import TelegramKit
 import TestSupport
 import Testing
 
-@testable import Judge
+@testable import JudgeKit
 
 @Suite("Telegram 轉接器")
 struct TelegramChannelTests {
