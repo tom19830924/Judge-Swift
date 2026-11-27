@@ -39,6 +39,11 @@ public struct RunCommandTool: Tool {
         )
     }
 
+    /// 指令可能很長又多行，log 只留第一個詞（git、swift、xcodebuild…），看得出在做哪類事就夠
+    public func summary(input: [String: JSONValue]) -> String? {
+        input["command"]?.stringValue?.split(whereSeparator: \.isWhitespace).first.map(String.init)
+    }
+
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let command = try input.requireString("command")
         let requested = try input.optionalInt("timeout_seconds", default: Self.defaultTimeout)

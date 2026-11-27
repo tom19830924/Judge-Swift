@@ -17,6 +17,8 @@ public struct ReadFileTool: Tool {
         )
     }
 
+    public func summary(input: [String: JSONValue]) -> String? { input["path"]?.stringValue }
+
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let path = workdir.resolvingPath(try input.requireString("path"))
         do {
@@ -42,6 +44,8 @@ public struct WriteFileTool: Tool {
             inputSchema: ToolSpec.objectSchema(["path": "檔案路徑", "content": "完整的檔案內容"]),
         )
     }
+
+    public func summary(input: [String: JSONValue]) -> String? { input["path"]?.stringValue }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let path = workdir.resolvingPath(try input.requireString("path"))
@@ -74,6 +78,8 @@ public struct EditFileTool: Tool {
             ]),
         )
     }
+
+    public func summary(input: [String: JSONValue]) -> String? { input["path"]?.stringValue }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let path = workdir.resolvingPath(try input.requireString("path"))

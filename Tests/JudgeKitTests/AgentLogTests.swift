@@ -35,8 +35,8 @@ actor LogCollector {
 
 @Suite("Agent 的 log 輸出")
 struct LogTests {
-    @Test("一輪對話只輸出用量這一行")
-    func logsOnlyUsage() async throws {
+    @Test("一輪對話輸出開始、送出、回應、結束")
+    func logsTurn() async throws {
         let collector = LogCollector()
         let model = FakeModel(
             replies: [
@@ -49,13 +49,20 @@ struct LogTests {
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
-        _ = try await collector.waitForLine(containing: "用量：輸入 10")
+        _ = try await collector.waitForLine(containing: "◀ 推論結束")
         try await collector.settle()
-        #expect(await collector.lines.count == 1)
+        let lines = await collector.lines
+        #expect(lines.count == 4)
+        #expect(lines[0] == "[1] ▶ 推論開始")
+        #expect(lines[1].contains("→ 步驟  1  送出  歷史 1 則"))
+        #expect(lines[2].contains("輸入     10  快取      0  輸出     2"))
+        #expect(lines[3].contains("1 步"))
+        // 沒命中快取，整輪新算的就是輸入加輸出
+        #expect(lines[3].contains("新 12"))
     }
 
-    @Test("服務商沒回報用量時不輸出任何 log")
-    func silentWithoutUsage() async throws {
+    @Test("服務商沒回報用量時，回應那行不帶 token 欄位")
+    func omitsUsage() async throws {
         let collector = LogCollector()
         let agent = Agent(
             model: FakeModel(reply: "好的"), channel: FakeChannel(), logger: collector.logger()
@@ -63,12 +70,28 @@ struct LogTests {
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
-        try await collector.settle()
-        #expect(await collector.lines.isEmpty)
+        let line = try await collector.waitForLine(containing: "← 步驟")
+        #expect(!line.contains("輸入"))
     }
 
-    @Test("出錯和指令都不輸出 log，只回給用戶")
-    func silentOnErrorAndCommand() async throws {
+    @Test("工具行印出名稱和工具自己給的摘要")
+    func logsTools() async throws {
+        let collector = LogCollector()
+        let model = FakeModel(replies: [.toolCall("fake_tool", ["value": "細節"]), .text("好")])
+        let agent = Agent(
+            model: model, channel: FakeChannel(), tools: [FakeTool()], logger: collector.logger()
+        ) { "S" }
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
+        await agent.drain()
+
+        let line = try await collector.waitForLine(containing: "工具  fake_tool")
+        #expect(line.hasSuffix("細節"))
+        // 兩步：第一步要工具，第二步才講話
+        _ = try await collector.waitForLine(containing: "→ 步驟  2")
+    }
+
+    @Test("出錯時結束那行講出原因，指令完全不印 log")
+    func logsErrorAndSkipsCommand() async throws {
         let collector = LogCollector()
         let channel = FakeChannel()
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了"))])
@@ -77,8 +100,10 @@ struct LogTests {
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
         await agent.drain()
 
+        _ = try await collector.waitForLine(containing: "出錯：炸了")
         try await collector.settle()
-        #expect(await collector.lines.isEmpty)
+        // 開始、送出、結束三行，指令不產生任何 log
+        #expect(await collector.lines.count == 3)
         #expect(await channel.sentTexts[0].contains("炸了"))
     }
 }

@@ -94,6 +94,11 @@ public actor FakeTool: Tool {
         self.init(name: name, outcomes: [.output(output)])
     }
 
+    /// log 會顯示這個，測試用來確認 Agent 有把工具自己的摘要印出來
+    public nonisolated func summary(input: [String: JSONValue]) -> String? {
+        input["value"]?.stringValue
+    }
+
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         calls.append(input)
         guard !outcomes.isEmpty else { return "做好了" }

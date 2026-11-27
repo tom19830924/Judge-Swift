@@ -46,10 +46,14 @@ public struct ToolContext: Sendable {
 public protocol Tool: Sendable {
     var spec: ToolSpec { get }
     func run(input: [String: JSONValue], context: ToolContext) async throws -> String
+    /// log 裡附在工具名稱後面的一句話，讓人一眼看出這次要做什麼（讀哪個檔、跑哪個指令）。
+    /// 預設不顯示，由各工具自己決定要露出哪個參數。
+    func summary(input: [String: JSONValue]) -> String?
 }
 
 extension Tool {
     public var name: String { spec.name }
+    public func summary(input: [String: JSONValue]) -> String? { nil }
 }
 
 /// 工具執行時的錯誤。訊息會原樣回給模型，所以要寫清楚哪裡不對。

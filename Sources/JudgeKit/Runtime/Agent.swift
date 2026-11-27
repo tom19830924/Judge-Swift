@@ -89,23 +89,39 @@ public actor Agent {
         let typing = startTyping(chatID: chatID)
         defer { typing.cancel() }
 
+        let turnLog = TurnLog(logger: logger, chatID: chatID)
+        var stats = TurnStats()
+        let started = ContinuousClock.now
+        turnLog.start()
         do {
-            try await runTurn(chatID: chatID, history: &history)
+            try await runTurn(chatID: chatID, history: &history, log: turnLog, stats: &stats)
+            turnLog.finish(
+                steps: stats.steps, elapsed: ContinuousClock.now - started, newTokens: stats.newTokens)
         } catch {
             // 這一輪失敗就整輪不留進歷史：半截的工具呼叫沒有對應結果，下次會被 API 拒絕
+            turnLog.finish(
+                steps: stats.steps, elapsed: ContinuousClock.now - started,
+                error: error.readableMessage)
             try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
         }
     }
 
     /// 一則用戶訊息的處理過程：問模型，模型要用工具就執行再問，直到它給出最終回覆。
     /// 中間的過程只留在歷史裡，只有最後的文字會送給用戶。
-    func runTurn(chatID: String, history: inout [Message]) async throws {
-        for _ in 1...max(maxSteps, 1) {
+    func runTurn(
+        chatID: String, history: inout [Message], log: TurnLog, stats: inout TurnStats
+    ) async throws {
+        for step in 1...max(maxSteps, 1) {
+            log.request(step: step, historyCount: history.count)
+            let started = ContinuousClock.now
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs))
-            if let usage = response.usage { logger.log(tag: chatID, usage.summary) }
-
             let calls = response.toolCalls
+            stats.record(response.usage)
+            log.response(
+                step: step, elapsed: ContinuousClock.now - started, usage: response.usage,
+                toolCount: calls.count)
+
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !calls.isEmpty || !reply.isEmpty else {
                 // 沒工具可跑也沒話可說。這種內容不留進歷史，否則下一輪會送出空訊息被 API 拒絕
@@ -126,7 +142,7 @@ public actor Agent {
             // 每個呼叫都要有對應的結果，API 才會接受下一次請求
             var results: [ToolResult] = []
             for call in calls {
-                results.append(await runTool(call, chatID: chatID))
+                results.append(await runTool(call, chatID: chatID, log: log))
             }
             history.append(.toolResults(results))
         }
@@ -137,12 +153,13 @@ public actor Agent {
     }
 
     /// 執行一個工具。失敗不中斷整輪：把錯誤訊息回給模型，讓它換個做法。
-    func runTool(_ call: ToolCall, chatID: String) async -> ToolResult {
-        logger.log(tag: chatID, "工具 \(call.name)")
+    func runTool(_ call: ToolCall, chatID: String, log: TurnLog) async -> ToolResult {
         guard let tool = tools[call.name] else {
+            log.tool(name: call.name, summary: nil)
             return ToolResult(
                 callID: call.id, content: ToolError.unknownTool(name: call.name).message, isError: true)
         }
+        log.tool(name: call.name, summary: tool.summary(input: call.input))
         do {
             let output = try await tool.run(
                 input: call.input, context: ToolContext(chatID: chatID, logger: logger))

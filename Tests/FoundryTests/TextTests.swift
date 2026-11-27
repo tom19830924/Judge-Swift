@@ -29,4 +29,16 @@ struct TextTests {
     func truncatesTail() {
         #expect("一二三四五".truncated(max: 3) == "一二…")
     }
+
+    @Test("補空格到指定寬度，兩邊各一種")
+    func padsToWidth() {
+        #expect("12".paddedLeft(to: 5) == "   12")
+        #expect("abc".paddedRight(to: 5) == "abc  ")
+    }
+
+    @Test("已經夠長就不補")
+    func keepsLongerText() {
+        #expect("123456".paddedLeft(to: 5) == "123456")
+        #expect("123456".paddedRight(to: 5) == "123456")
+    }
 }
