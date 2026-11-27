@@ -23,9 +23,12 @@ swift run judge <代理人名稱>
 ```json
 {
   "provider": { "id": "mixroute", "settings": { "model": "claude-opus-5" } },
-  "channel": { "id": "telegram", "settings": { "allowedUserIds": "123456789" } }
+  "channel": { "id": "telegram", "settings": { "allowedUserIds": "123456789" } },
+  "maxSteps": 30
 }
 ```
+
+`maxSteps` 是一則訊息最多做幾輪推論（每輪可以呼叫工具），可以不寫，預設 30。
 
 ## 模組
 

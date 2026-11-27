@@ -38,6 +38,23 @@ struct RuntimeTests {
         }
     }
 
+    @Test("maxSteps 會傳給代理人，沒寫就用預設值")
+    func passesMaxSteps() throws {
+        try withAgent { cwd in
+            let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+            #expect(launch.agent.maxSteps == Config.defaultMaxSteps)
+        }
+        let config = #"""
+            {"provider":{"id":"mixroute","settings":{"model":"claude-test"}},
+             "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}},
+             "maxSteps":80}
+            """#
+        try withAgent(config: config) { cwd in
+            let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+            #expect(launch.agent.maxSteps == 80)
+        }
+    }
+
     @Test("沒給代理人名稱時顯示用法和可用的代理人")
     func requiresAgentName() throws {
         try withAgent { cwd in

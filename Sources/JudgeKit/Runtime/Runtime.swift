@@ -62,6 +62,7 @@ public enum Runtime {
             model: model,
             channel: channel,
             tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys),
+            maxSteps: config.steps,
             logger: logger,
         ) {
             SystemPrompt(identityPath: identityPath, channelName: channelName).text

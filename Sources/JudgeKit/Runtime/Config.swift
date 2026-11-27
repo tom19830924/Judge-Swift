@@ -17,11 +17,20 @@ public struct Config: Codable, Sendable, Equatable {
 
     public var provider: Selection
     public var channel: Selection
+    /// 一則訊息最多做幾輪推論。沒寫就用 ``defaultMaxSteps``。
+    public var maxSteps: Int?
 
-    public init(provider: Selection, channel: Selection) {
+    /// 一則訊息預設最多做幾輪推論。夠做完一件多步驟的工作，又不會無限跑下去。
+    public static let defaultMaxSteps = 30
+
+    public init(provider: Selection, channel: Selection, maxSteps: Int? = nil) {
         self.provider = provider
         self.channel = channel
+        self.maxSteps = maxSteps
     }
+
+    /// 實際要用的步數上限
+    public var steps: Int { maxSteps ?? Self.defaultMaxSteps }
 
     public static func load(from path: String) throws -> Config {
         let data: Data
@@ -30,11 +39,17 @@ public struct Config: Codable, Sendable, Equatable {
         } catch {
             throw RuntimeError.message("讀不到設定檔 \(path)：\(error.localizedDescription)")
         }
+        let config: Config
         do {
-            return try JSONDecoder().decode(Config.self, from: data)
+            config = try JSONDecoder().decode(Config.self, from: data)
         } catch {
             throw RuntimeError.message("設定檔格式錯誤 \(path)：\(error)")
         }
+        // 填了不合理的值就直接講，不要默默用預設值讓人以為有生效
+        if let maxSteps = config.maxSteps, maxSteps <= 0 {
+            throw RuntimeError.message("設定檔 \(path) 的 maxSteps 必須是正整數")
+        }
+        return config
     }
 
     public func save(to path: String) throws {

@@ -19,8 +19,8 @@ public actor Agent {
     var nextQueueId = 0
     /// 歷史最多留幾則，超過就丟掉最舊的（第一版的簡單防爆機制）
     let maxHistory: Int
-    /// 一則訊息最多做幾輪推論，防止工具迴圈停不下來
-    let maxSteps: Int
+    /// 一則訊息最多做幾輪推論，防止工具迴圈停不下來。建好就不會變，所以不需要隔離。
+    nonisolated let maxSteps: Int
     /// 多久重送一次「正在輸入中」。Telegram 的效果只維持幾秒，所以要比那個短。
     let typingInterval: Duration
 
@@ -35,7 +35,7 @@ public actor Agent {
         channel: any Channel,
         tools: [any Tool] = [],
         maxHistory: Int = 100,
-        maxSteps: Int = 30,
+        maxSteps: Int = Config.defaultMaxSteps,
         typingInterval: Duration = .seconds(4),
         logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
