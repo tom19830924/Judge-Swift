@@ -8,7 +8,8 @@ import Testing
 @Suite("Agent")
 struct AgentTests {
     func makeAgent(model: FakeModel, channel: FakeChannel, maxHistory: Int = 100) -> Agent {
-        Agent(model: model, channel: channel, maxHistory: maxHistory) { "系統提示" }
+        // 測試不印 log，免得蓋掉測試結果
+        Agent(model: model, channel: channel, maxHistory: maxHistory, logger: .silent) { "系統提示" }
     }
 
     @Test("收到訊息會問模型並把回覆送回同一個聊天室")

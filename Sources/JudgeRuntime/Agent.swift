@@ -9,6 +9,7 @@ public actor Agent {
     let channel: any Channel
     /// 每次推論都重讀，改完 IDENTITY.md 不用重啟
     let systemPrompt: @Sendable () -> String
+    let logger: Logger
     /// 每個聊天室各自的對話歷史
     var histories: [String: [Message]] = [:]
     /// 每個聊天室最新排進去的工作，串起來確保同一個聊天室一次只處理一則訊息
@@ -27,11 +28,13 @@ public actor Agent {
         model: any ModelClient,
         channel: any Channel,
         maxHistory: Int = 100,
+        logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
     ) {
         self.model = model
         self.channel = channel
         self.maxHistory = maxHistory
+        self.logger = logger
         self.systemPrompt = systemPrompt
     }
 
@@ -61,40 +64,53 @@ public actor Agent {
     }
 
     func process(_ incoming: IncomingMessage) async {
+        let chatId = incoming.chatId
         let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("/") {
-            await runCommand(text, chatId: incoming.chatId)
+            await runCommand(text, chatId: chatId)
             return
         }
 
-        var history = histories[incoming.chatId] ?? []
+        var history = histories[chatId] ?? []
         history.append(.user(text))
-        let typing = startTyping(chatId: incoming.chatId)
+        logger.log(chat: chatId, "收到訊息（\(text.count) 字），上下文 \(history.count) 則")
+
+        let typing = startTyping(chatId: chatId)
         defer { typing.cancel() }
+        let started = ContinuousClock.now
 
         do {
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history))
+            let elapsed = ContinuousClock.now - started
+            if let usage = response.usage { logger.log(chat: chatId, usageText(usage)) }
+
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if reply.isEmpty {
                 // 空回應不留進歷史，否則下一輪會送出空訊息被 API 拒絕
-                histories[incoming.chatId] = trimmed(history)
+                histories[chatId] = trimmed(history)
+                logger.log(
+                    chat: chatId,
+                    "模型沒有回覆內容（stop_reason: \(response.rawStopReason ?? "未知")），花 \(durationText(elapsed))")
                 try await channel.send(
-                    chatId: incoming.chatId,
-                    text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
+                    chatId: chatId, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return
             }
+
             history.append(.assistant(reply))
-            histories[incoming.chatId] = trimmed(history)
-            try await channel.send(chatId: incoming.chatId, text: reply)
+            histories[chatId] = trimmed(history)
+            logger.log(chat: chatId, "回覆 \(reply.count) 字，花 \(durationText(elapsed))")
+            try await channel.send(chatId: chatId, text: reply)
         } catch {
             // 這一輪失敗就不把用戶訊息留在歷史裡，下次重問才不會帶著半截對話
-            try? await channel.send(chatId: incoming.chatId, text: "出錯了：\(errorMessage(error))")
+            logger.log(chat: chatId, "處理失敗：\(errorMessage(error))")
+            try? await channel.send(chatId: chatId, text: "出錯了：\(errorMessage(error))")
         }
     }
 
     func runCommand(_ text: String, chatId: String) async {
         let name = text.split(separator: " ").first.map(String.init) ?? text
+        logger.log(chat: chatId, "指令 \(name)")
         switch name {
         case "/new":
             histories[chatId] = []

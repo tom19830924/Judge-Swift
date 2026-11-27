@@ -21,13 +21,17 @@ public enum Runtime {
         let channelName = Assembly.channelName(id: config.channel.id)
 
         let identityPath = paths.identity
-        let agent = Agent(model: model, channel: channel) {
+        let logger = Logger.standard
+        let agent = Agent(model: model, channel: channel, logger: logger) {
             buildSystemPrompt(identity: readIdentity(at: identityPath), channelName: channelName)
         }
 
-        print("Judge 已啟動：\(paths.name)（\(config.provider.id) × \(channelName)）")
-        print("代理人資料夾：\(paths.dir)")
-        print("模型：\(model.model)")
+        let identity = readIdentity(at: identityPath)
+        logger.log("Judge 已啟動：\(paths.name)（\(config.provider.id) × \(channelName)）")
+        logger.log("代理人資料夾：\(paths.dir)")
+        logger.log("工作目錄：\(FileManager.default.currentDirectoryPath)")
+        logger.log("模型：\(model.model)")
+        logger.log("身分 \(identity.count) 字")
 
         try await channel.start { incoming in
             await agent.handleMessage(incoming)
