@@ -1,19 +1,18 @@
 import Foundation
-import JudgeCore
+import Foundry
 import HTTPKit
-import JudgeTestSupport
+import TestSupport
 import Testing
 
 @testable import AnthropicKit
 
 @Suite("AnthropicClient")
 struct AnthropicClientTests {
-    func makeClient(_ transport: FakeTransport, promptCache: Bool = true) -> AnthropicClient {
+    func makeClient(_ transport: FakeTransport) -> AnthropicClient {
         AnthropicClient(
             baseUrl: "https://api.example.com/",
             apiKey: "K",
             model: "claude-test",
-            promptCache: promptCache,
             transport: transport,
             retry: .none,
         )
@@ -24,96 +23,96 @@ struct AnthropicClientTests {
         "usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":2,"cache_read_input_tokens":3}}
         """
 
-    @Test("成功回應解出文字、停止原因和用量")
+    func request() -> AnthropicRequest {
+        AnthropicRequest(
+            model: "claude-test", maxTokens: 100, system: [.text("S")], messages: [.user("嗨")])
+    }
+
+    @Test("成功回應解出內容、停止原因和用量")
     func parsesResponse() async throws {
         let transport = FakeTransport(json: successBody)
-        let response = try await makeClient(transport).complete(
-            ModelRequest(system: "S", messages: [.user("嗨")]))
+        let response = try await makeClient(transport).send(request())
         #expect(response.text == "你好")
-        #expect(response.stopReason == .end)
-        #expect(response.rawStopReason == "end_turn")
-        // input 已包含快取讀寫的部分
-        #expect(response.usage == Usage(inputTokens: 15, outputTokens: 5, cacheWriteTokens: 2, cacheReadTokens: 3))
+        #expect(response.stopReason == "end_turn")
+        #expect(response.usage?.inputTokens == 10)
+        #expect(response.usage?.cacheCreationInputTokens == 2)
+        #expect(response.usage?.cacheReadInputTokens == 3)
     }
 
     @Test("網址會去掉結尾斜線，標頭帶上 api key")
     func buildsRequest() async throws {
         let transport = FakeTransport(json: successBody)
-        _ = try await makeClient(transport).complete(ModelRequest(system: "S", messages: [.user("嗨")]))
-        let request = await transport.requests[0]
-        #expect(request.url.absoluteString == "https://api.example.com/v1/messages")
-        #expect(request.headers["x-api-key"] == "K")
-        #expect(request.headers["anthropic-version"] == "2023-06-01")
-        #expect(request.method == "POST")
-    }
-
-    @Test("多個文字 block 會合併")
-    func joinsTextBlocks() {
-        let wire = WireResponse(
-            content: [
-                WireResponseBlock(type: "text", text: "一"),
-                WireResponseBlock(type: "thinking", text: "不要這個"),
-                WireResponseBlock(type: "text", text: "二"),
-            ], stopReason: "end_turn", usage: nil)
-        #expect(AnthropicClient.response(from: wire).text == "一二")
-    }
-
-    @Test("停止原因的歸類")
-    func mapsStopReason() {
-        #expect(AnthropicClient.stopReason(from: "end_turn") == .end)
-        #expect(AnthropicClient.stopReason(from: "stop_sequence") == .end)
-        #expect(AnthropicClient.stopReason(from: "max_tokens") == .maxTokens)
-        #expect(AnthropicClient.stopReason(from: "tool_use") == .other)
-        #expect(AnthropicClient.stopReason(from: nil) == .other)
-    }
-
-    @Test("沒有用量資訊時回 nil")
-    func missingUsage() {
-        #expect(AnthropicClient.usage(from: nil) == nil)
-        #expect(AnthropicClient.usage(from: WireUsage(inputTokens: nil, outputTokens: 3)) == nil)
-    }
-
-    @Test("快取斷點標在 system 和最後兩則用戶訊息")
-    func marksCacheBreakpoints() throws {
-        let request = ModelRequest(
-            system: "S",
-            messages: [.user("一"), .assistant("A"), .user("二"), .assistant("B"), .user("三")])
-        let wire = AnthropicClient.wireRequest(request, model: "m", maxTokens: 100, promptCache: true)
-        #expect(wire.system[0].cacheControl != nil)
-        let marked = wire.messages.map { $0.content[0].cacheControl != nil }
-        #expect(marked == [false, false, true, false, true])
-    }
-
-    @Test("關掉快取時不會有任何斷點")
-    func noCacheMarkers() {
-        let request = ModelRequest(system: "S", messages: [.user("一"), .user("二")])
-        let wire = AnthropicClient.wireRequest(request, model: "m", maxTokens: 100, promptCache: false)
-        #expect(wire.system[0].cacheControl == nil)
-        #expect(wire.messages.allSatisfy { $0.content[0].cacheControl == nil })
+        _ = try await makeClient(transport).send(request())
+        let httpRequest = await transport.requests[0]
+        #expect(httpRequest.url.absoluteString == "https://api.example.com/v1/messages")
+        #expect(httpRequest.headers["x-api-key"] == "K")
+        #expect(httpRequest.headers["anthropic-version"] == "2023-06-01")
+        #expect(httpRequest.method == "POST")
     }
 
     @Test("送出的 JSON 欄位名稱符合 API 格式")
     func encodesWireFormat() async throws {
         let transport = FakeTransport(json: successBody)
-        _ = try await makeClient(transport, promptCache: false).complete(
-            ModelRequest(system: "S", messages: [.user("嗨")]))
+        _ = try await makeClient(transport).send(request())
         let body = try await transport.requestBody(0)
         #expect(body["model"] == "claude-test")
-        #expect(body["max_tokens"] == 16_000)
+        #expect(body["max_tokens"] == 100)
         #expect(body["system"]?.arrayValue?[0]["text"] == "S")
         let message = body["messages"]?.arrayValue?[0]
         #expect(message?["role"] == "user")
         #expect(message?["content"]?.arrayValue?[0]["text"] == "嗨")
     }
 
+    @Test("快取斷點會編碼成 cache_control")
+    func encodesCacheControl() async throws {
+        let transport = FakeTransport(json: successBody)
+        let marked = AnthropicRequest(
+            model: "m", maxTokens: 1, system: [.text("S", cacheControl: .ephemeral)],
+            messages: [.user("嗨", cacheControl: .ephemeral)])
+        _ = try await makeClient(transport).send(marked)
+        let body = try await transport.requestBody(0)
+        #expect(body["system"]?.arrayValue?[0]["cache_control"]?["type"] == "ephemeral")
+        #expect(
+            body["messages"]?.arrayValue?[0]["content"]?.arrayValue?[0]["cache_control"]?["type"]
+                == "ephemeral")
+    }
+
+    @Test("沒有快取斷點時不會出現 cache_control 欄位")
+    func omitsCacheControl() async throws {
+        let transport = FakeTransport(json: successBody)
+        _ = try await makeClient(transport).send(request())
+        let body = try await transport.requestBody(0)
+        #expect(body["system"]?.arrayValue?[0]["cache_control"] == nil)
+    }
+
+    @Test("多個文字 block 會合併，其他型別略過")
+    func joinsTextBlocks() {
+        let response = AnthropicResponse(content: [
+            .text("一"),
+            AnthropicContentBlock(type: "thinking", text: "不要這個"),
+            .text("二"),
+        ])
+        #expect(response.text == "一二")
+    }
+
+    @Test("makeRequest 會套用用戶端的 model 和 maxTokens")
+    func makesRequestWithDefaults() {
+        let client = AnthropicClient(
+            baseUrl: "https://x", apiKey: "K", model: "m", maxTokens: 42)
+        let request = client.makeRequest(system: [.text("S")], messages: [.user("嗨")])
+        #expect(request.model == "m")
+        #expect(request.maxTokens == 42)
+    }
+
     @Test("上下文超長的 400 會轉成專屬錯誤")
     func mapsContextTooLong() async throws {
         let transport = FakeTransport(
-            json: #"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#, status: 400)
+            json: #"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#,
+            status: 400)
         do {
-            _ = try await makeClient(transport).complete(ModelRequest(system: "S", messages: [.user("嗨")]))
+            _ = try await makeClient(transport).send(request())
             Issue.record("應該要丟錯")
-        } catch let error as ModelError {
+        } catch let error as AnthropicError {
             #expect(error.message.contains("上下文上限"))
         }
     }
@@ -122,14 +121,14 @@ struct AnthropicClientTests {
     func keepsOtherErrors() async throws {
         let transport = FakeTransport(json: #"{"error":{"message":"invalid model"}}"#, status: 400)
         await #expect(throws: HTTPError.self) {
-            _ = try await makeClient(transport).complete(ModelRequest(system: "S", messages: [.user("嗨")]))
+            _ = try await makeClient(transport).send(request())
         }
     }
 
     @Test("判斷是不是上下文超長")
     func detectsContextTooLong() {
-        #expect(isContextTooLong("prompt is too long: 210000 tokens"))
-        #expect(isContextTooLong("Maximum context length exceeded"))
-        #expect(!isContextTooLong("invalid api key"))
+        #expect(AnthropicClient.isContextTooLong("prompt is too long: 210000 tokens"))
+        #expect(AnthropicClient.isContextTooLong("Maximum context length exceeded"))
+        #expect(!AnthropicClient.isContextTooLong("invalid api key"))
     }
 }

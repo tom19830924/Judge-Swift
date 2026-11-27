@@ -1,5 +1,5 @@
 import Foundation
-import JudgeTestSupport
+import TestSupport
 import Testing
 
 @testable import HTTPKit

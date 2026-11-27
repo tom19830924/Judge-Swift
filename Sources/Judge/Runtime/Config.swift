@@ -1,6 +1,5 @@
 import Foundation
 import Foundry
-import JudgeCore
 
 /// 代理人資料夾的設定檔（config.json）。
 /// 機密不放這裡，放同資料夾的 .env。

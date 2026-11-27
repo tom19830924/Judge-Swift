@@ -1,9 +1,9 @@
 import Foundation
-import JudgeCore
-import JudgeTestSupport
+import Judge
+import TestSupport
 import Testing
 
-@testable import JudgeRuntime
+@testable import Judge
 
 @Suite("Agent")
 struct AgentTests {

@@ -1,8 +1,8 @@
 import Foundation
-import JudgeCore
+import Judge
 import Testing
 
-@testable import JudgeRuntime
+@testable import Judge
 
 @Suite("服務商與通訊軟體的註冊表")
 struct RegistryTests {

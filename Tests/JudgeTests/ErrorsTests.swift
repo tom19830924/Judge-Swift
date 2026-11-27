@@ -2,7 +2,7 @@ import Foundation
 import Foundry
 import Testing
 
-@testable import JudgeCore
+@testable import Judge
 
 @Suite("模型錯誤")
 struct ErrorsTests {

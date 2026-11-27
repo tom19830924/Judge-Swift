@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import JudgeRuntime
+@testable import Judge
 
 @Suite("DotEnv")
 struct DotEnvTests {

@@ -1,6 +1,6 @@
 import Foundation
 import Foundry
-import JudgeCore
+import Judge
 import HTTPKit
 
 /// 測試用的假傳輸層：按照預先排好的回應依序回覆，並記下收到的請求。

@@ -1,5 +1,5 @@
 import Foundation
-import JudgeRuntime
+import Judge
 
 @main
 struct JudgeCommand {

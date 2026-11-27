@@ -1,13 +1,10 @@
-import AnthropicKit
 import Foundation
-import JudgeCore
-import TelegramKit
 
 /// 有哪些模型服務商和通訊軟體可以用。
 /// 新增一個：在對應的 kit 寫好定義，再登記到這裡的清單。
 public enum Registry {
     public static let providers: [ProviderDefinition] = AnthropicProviders.all
-    public static let channels: [ChannelDefinition] = [TelegramChannelDefinition.definition]
+    public static let channels: [ChannelDefinition] = [TelegramChannelProvider.definition]
 
     public static func provider(id: String) throws -> ProviderDefinition {
         guard let found = providers.first(where: { $0.id == id }) else {

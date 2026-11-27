@@ -1,6 +1,5 @@
 import Foundation
 import Foundry
-import JudgeCore
 
 /// 程式進入點的實作：解析參數、讀設定、組裝、開始收訊息。
 public enum Runtime {

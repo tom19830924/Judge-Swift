@@ -1,6 +1,5 @@
 import Foundation
 import Foundry
-import JudgeCore
 
 /// 對話迴圈：收到訊息 → 加進這個聊天室的歷史 → 問模型 → 回覆。
 /// 第一版沒有工具、沒有持久化，重啟後對話從頭開始。
