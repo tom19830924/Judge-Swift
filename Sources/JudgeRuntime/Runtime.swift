@@ -4,7 +4,7 @@ import JudgeCore
 /// 程式進入點的實作：解析參數、讀設定、組裝、開始收訊息。
 public enum Runtime {
     public static func run(arguments: [String]) async throws {
-        let home = AgentPaths.resolveHome()
+        let home = try AgentPaths.resolveHome()
         guard let name = arguments.first, !name.hasPrefix("-") else {
             throw RuntimeError.message("用法：judge <代理人名稱>\n\(agentsHint(home: home))")
         }

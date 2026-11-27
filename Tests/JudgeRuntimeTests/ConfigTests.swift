@@ -64,24 +64,67 @@ struct ConfigTests {
         }
     }
 
-    @Test("JUDGE_HOME 優先於 judge.config.json")
-    func homeFromEnvironment() {
-        let home = AgentPaths.resolveHome(
-            cwd: "/work", environment: ["JUDGE_HOME": "/custom", "HOME": "/me"])
-        #expect(home == "/custom")
-    }
-
-    @Test("沒有 JUDGE_HOME 和專案設定時用 ~/.judge")
-    func homeDefault() {
-        #expect(AgentPaths.resolveHome(cwd: "/work", environment: ["HOME": "/me"]) == "/me/.judge")
-    }
-
-    @Test("judge.config.json 的相對 home 以工作目錄為基準")
-    func homeFromProjectConfig() throws {
+    @Test("用執行位置的 .judge")
+    func homeFromCurrentDirectory() throws {
         try withTempDir { dir in
-            try #"{"home":".judge"}"#.write(
-                toFile: dir + "/judge.config.json", atomically: true, encoding: .utf8)
-            #expect(AgentPaths.resolveHome(cwd: dir, environment: ["HOME": "/me"]) == dir + "/.judge")
+            try FileManager.default.createDirectory(
+                atPath: dir + "/.judge", withIntermediateDirectories: true)
+            #expect(try AgentPaths.resolveHome(cwd: dir, environment: [:]) == dir + "/.judge")
+        }
+    }
+
+    @Test("執行位置沒有 .judge 就報錯，不會去家目錄找")
+    func failsWithoutLocalJudge() throws {
+        try withTempDir { dir in
+            do {
+                _ = try AgentPaths.resolveHome(cwd: dir, environment: ["HOME": "/me"])
+                Issue.record("應該要丟錯")
+            } catch let error as RuntimeError {
+                #expect("\(error)".contains(dir))
+            }
+        }
+    }
+
+    @Test("JUDGE_HOME 優先於執行位置的 .judge")
+    func homeFromEnvironment() throws {
+        try withTempDir { dir in
+            try FileManager.default.createDirectory(
+                atPath: dir + "/.judge", withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                atPath: dir + "/custom", withIntermediateDirectories: true)
+            let home = try AgentPaths.resolveHome(
+                cwd: dir, environment: ["JUDGE_HOME": dir + "/custom"])
+            #expect(home == dir + "/custom")
+        }
+    }
+
+    @Test("JUDGE_HOME 的相對路徑以執行位置為基準")
+    func relativeEnvironmentHome() throws {
+        try withTempDir { dir in
+            try FileManager.default.createDirectory(
+                atPath: dir + "/other", withIntermediateDirectories: true)
+            #expect(try AgentPaths.resolveHome(cwd: dir, environment: ["JUDGE_HOME": "other"]) == dir + "/other")
+        }
+    }
+
+    @Test("JUDGE_HOME 指到不存在的地方會報錯，不會默默換位置")
+    func rejectsMissingEnvironmentHome() throws {
+        try withTempDir { dir in
+            try FileManager.default.createDirectory(
+                atPath: dir + "/.judge", withIntermediateDirectories: true)
+            #expect(throws: RuntimeError.self) {
+                _ = try AgentPaths.resolveHome(cwd: dir, environment: ["JUDGE_HOME": dir + "/nope"])
+            }
+        }
+    }
+
+    @Test(".judge 是檔案而不是資料夾時也算沒有")
+    func rejectsJudgeFile() throws {
+        try withTempDir { dir in
+            try "x".write(toFile: dir + "/.judge", atomically: true, encoding: .utf8)
+            #expect(throws: RuntimeError.self) {
+                _ = try AgentPaths.resolveHome(cwd: dir, environment: [:])
+            }
         }
     }
 
