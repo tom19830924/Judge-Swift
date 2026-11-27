@@ -69,51 +69,18 @@ struct ConfigTests {
         try withTempDir { dir in
             try FileManager.default.createDirectory(
                 atPath: dir + "/.judge", withIntermediateDirectories: true)
-            #expect(try AgentPaths.resolveHome(cwd: dir, environment: [:]) == dir + "/.judge")
+            #expect(try AgentPaths.resolveHome(cwd: dir) == dir + "/.judge")
         }
     }
 
-    @Test("執行位置沒有 .judge 就報錯，不會去家目錄找")
+    @Test("執行位置沒有 .judge 就報錯，不會去別的地方找")
     func failsWithoutLocalJudge() throws {
         try withTempDir { dir in
             do {
-                _ = try AgentPaths.resolveHome(cwd: dir, environment: ["HOME": "/me"])
+                _ = try AgentPaths.resolveHome(cwd: dir)
                 Issue.record("應該要丟錯")
             } catch let error as RuntimeError {
                 #expect("\(error)".contains(dir))
-            }
-        }
-    }
-
-    @Test("JUDGE_HOME 優先於執行位置的 .judge")
-    func homeFromEnvironment() throws {
-        try withTempDir { dir in
-            try FileManager.default.createDirectory(
-                atPath: dir + "/.judge", withIntermediateDirectories: true)
-            try FileManager.default.createDirectory(
-                atPath: dir + "/custom", withIntermediateDirectories: true)
-            let home = try AgentPaths.resolveHome(
-                cwd: dir, environment: ["JUDGE_HOME": dir + "/custom"])
-            #expect(home == dir + "/custom")
-        }
-    }
-
-    @Test("JUDGE_HOME 的相對路徑以執行位置為基準")
-    func relativeEnvironmentHome() throws {
-        try withTempDir { dir in
-            try FileManager.default.createDirectory(
-                atPath: dir + "/other", withIntermediateDirectories: true)
-            #expect(try AgentPaths.resolveHome(cwd: dir, environment: ["JUDGE_HOME": "other"]) == dir + "/other")
-        }
-    }
-
-    @Test("JUDGE_HOME 指到不存在的地方會報錯，不會默默換位置")
-    func rejectsMissingEnvironmentHome() throws {
-        try withTempDir { dir in
-            try FileManager.default.createDirectory(
-                atPath: dir + "/.judge", withIntermediateDirectories: true)
-            #expect(throws: RuntimeError.self) {
-                _ = try AgentPaths.resolveHome(cwd: dir, environment: ["JUDGE_HOME": dir + "/nope"])
             }
         }
     }
@@ -123,7 +90,7 @@ struct ConfigTests {
         try withTempDir { dir in
             try "x".write(toFile: dir + "/.judge", atomically: true, encoding: .utf8)
             #expect(throws: RuntimeError.self) {
-                _ = try AgentPaths.resolveHome(cwd: dir, environment: [:])
+                _ = try AgentPaths.resolveHome(cwd: dir)
             }
         }
     }
