@@ -73,25 +73,18 @@ public actor Agent {
 
         var history = histories[chatId] ?? []
         history.append(.user(text))
-        logger.log(chat: chatId, "收到訊息（\(text.count) 字），上下文 \(history.count) 則")
-
         let typing = startTyping(chatId: chatId)
         defer { typing.cancel() }
-        let started = ContinuousClock.now
 
         do {
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history))
-            let elapsed = ContinuousClock.now - started
             if let usage = response.usage { logger.log(chat: chatId, usageText(usage)) }
 
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if reply.isEmpty {
                 // 空回應不留進歷史，否則下一輪會送出空訊息被 API 拒絕
                 histories[chatId] = trimmed(history)
-                logger.log(
-                    chat: chatId,
-                    "模型沒有回覆內容（stop_reason: \(response.rawStopReason ?? "未知")），花 \(durationText(elapsed))")
                 try await channel.send(
                     chatId: chatId, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return
@@ -99,18 +92,15 @@ public actor Agent {
 
             history.append(.assistant(reply))
             histories[chatId] = trimmed(history)
-            logger.log(chat: chatId, "回覆 \(reply.count) 字，花 \(durationText(elapsed))")
             try await channel.send(chatId: chatId, text: reply)
         } catch {
             // 這一輪失敗就不把用戶訊息留在歷史裡，下次重問才不會帶著半截對話
-            logger.log(chat: chatId, "處理失敗：\(errorMessage(error))")
             try? await channel.send(chatId: chatId, text: "出錯了：\(errorMessage(error))")
         }
     }
 
     func runCommand(_ text: String, chatId: String) async {
         let name = text.split(separator: " ").first.map(String.init) ?? text
-        logger.log(chat: chatId, "指令 \(name)")
         switch name {
         case "/new":
             histories[chatId] = []

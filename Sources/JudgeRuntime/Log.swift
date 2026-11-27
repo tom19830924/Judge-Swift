@@ -37,10 +37,3 @@ public func usageText(_ usage: Usage) -> String {
         "用量：輸入 \(usage.inputTokens)（快取讀 \(usage.cacheReadTokens)、寫 \(usage.cacheWriteTokens)、未快取 \(fresh)），"
         + "輸出 \(usage.outputTokens)，新 \(uncached)"
 }
-
-/// 秒數，保留一位小數
-public func durationText(_ duration: Duration) -> String {
-    let seconds = Double(duration.components.seconds)
-        + Double(duration.components.attoseconds) / 1e18
-    return String(format: "%.1f 秒", seconds)
-}

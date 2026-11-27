@@ -25,6 +25,11 @@ actor LogCollector {
         Issue.record("等不到包含「\(text)」的 log，目前有：\(lines)")
         return ""
     }
+
+    /// 等一小段時間，確認沒有多餘的 log
+    func settle() async throws {
+        try await Task.sleep(for: .milliseconds(50))
+    }
 }
 
 @Suite("log 輸出")
@@ -44,21 +49,15 @@ struct LogTests {
         #expect(usageText(usage) == "用量：輸入 100（快取讀 0、寫 0、未快取 100），輸出 20，新 120")
     }
 
-    @Test("秒數保留一位小數")
-    func formatsDuration() {
-        #expect(durationText(.milliseconds(1234)) == "1.2 秒")
-        #expect(durationText(.seconds(3)) == "3.0 秒")
-    }
-
     @Test("log 前面帶上聊天室 ID")
     func prefixesChatId() async throws {
         let collector = LogCollector()
-        collector.logger().log(chat: "793765384", "收到訊息")
-        #expect(try await collector.waitForLine(containing: "收到訊息") == "[793765384] 收到訊息")
+        collector.logger().log(chat: "793765384", "測試")
+        #expect(try await collector.waitForLine(containing: "測試") == "[793765384] 測試")
     }
 
-    @Test("一輪對話會記下收到、用量、回覆")
-    func logsOneTurn() async throws {
+    @Test("一輪對話只輸出用量這一行")
+    func logsOnlyUsage() async throws {
         let collector = LogCollector()
         let model = FakeModel(
             replies: [
@@ -71,44 +70,35 @@ struct LogTests {
         await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
         await agent.drain()
 
-        _ = try await collector.waitForLine(containing: "收到訊息（1 字），上下文 1 則")
         _ = try await collector.waitForLine(containing: "用量：輸入 10")
-        _ = try await collector.waitForLine(containing: "回覆 2 字，花")
+        try await collector.settle()
+        #expect(await collector.lines.count == 1)
     }
 
-    @Test("出錯時記下原因")
-    func logsError() async throws {
-        let collector = LogCollector()
-        let model = FakeModel(replies: [.failure(RuntimeError.message("炸了"))])
-        let agent = Agent(model: model, channel: FakeChannel(), logger: collector.logger()) { "S" }
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
-        await agent.drain()
-
-        _ = try await collector.waitForLine(containing: "處理失敗：炸了")
-    }
-
-    @Test("模型沒回內容時記下 stop_reason")
-    func logsEmptyResponse() async throws {
-        let collector = LogCollector()
-        let model = FakeModel(
-            replies: [
-                .response(ModelResponse(text: "", stopReason: .maxTokens, rawStopReason: "max_tokens"))
-            ])
-        let agent = Agent(model: model, channel: FakeChannel(), logger: collector.logger()) { "S" }
-        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
-        await agent.drain()
-
-        _ = try await collector.waitForLine(containing: "stop_reason: max_tokens")
-    }
-
-    @Test("指令也會記錄")
-    func logsCommand() async throws {
+    @Test("服務商沒回報用量時不輸出任何 log")
+    func silentWithoutUsage() async throws {
         let collector = LogCollector()
         let agent = Agent(
-            model: FakeModel(replies: []), channel: FakeChannel(), logger: collector.logger()) { "S" }
+            model: FakeModel(reply: "好的"), channel: FakeChannel(), logger: collector.logger()) { "S" }
+        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
+        await agent.drain()
+
+        try await collector.settle()
+        #expect(await collector.lines.isEmpty)
+    }
+
+    @Test("出錯和指令都不輸出 log，只回給用戶")
+    func silentOnErrorAndCommand() async throws {
+        let collector = LogCollector()
+        let channel = FakeChannel()
+        let model = FakeModel(replies: [.failure(RuntimeError.message("炸了"))])
+        let agent = Agent(model: model, channel: channel, logger: collector.logger()) { "S" }
+        await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "嗨"))
         await agent.handleMessage(IncomingMessage(chatId: "1", userId: "42", text: "/status"))
         await agent.drain()
 
-        #expect(try await collector.waitForLine(containing: "指令") == "[1] 指令 /status")
+        try await collector.settle()
+        #expect(await collector.lines.isEmpty)
+        #expect(await channel.sentTexts[0].contains("炸了"))
     }
 }

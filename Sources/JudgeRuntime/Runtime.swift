@@ -26,12 +26,8 @@ public enum Runtime {
             buildSystemPrompt(identity: readIdentity(at: identityPath), channelName: channelName)
         }
 
-        let identity = readIdentity(at: identityPath)
-        logger.log("Judge 已啟動：\(paths.name)（\(config.provider.id) × \(channelName)）")
-        logger.log("代理人資料夾：\(paths.dir)")
-        logger.log("工作目錄：\(FileManager.default.currentDirectoryPath)")
-        logger.log("模型：\(model.model)")
-        logger.log("身分 \(identity.count) 字")
+        // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
+        logger.log("Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）")
 
         try await channel.start { incoming in
             await agent.handleMessage(incoming)
