@@ -37,20 +37,19 @@ struct TurnLogTests {
         #expect(box.lines == ["[42] → 步驟  1  送出  歷史 3 則"])
     }
 
-    @Test("回應帶耗時、用量和工具數量")
+    @Test("回應帶耗時和用量")
     func logsResponse() {
         let box = LineBox()
         TurnLog(logger: box.logger, chatID: "42").response(
             step: 1, elapsed: .milliseconds(2400),
-            usage: Usage(inputTokens: 1769, outputTokens: 141, cacheReadTokens: 1657), toolCount: 2)
-        #expect(box.lines == ["[42] ← 步驟  1  回應    2.4s  輸入   1769  快取   1657  輸出   141  工具 2"])
+            usage: Usage(inputTokens: 1769, outputTokens: 141, cacheReadTokens: 1657))
+        #expect(box.lines == ["[42] ← 步驟  1  回應    2.4s  輸入   1769  快取   1657  輸出   141"])
     }
 
-    @Test("沒有用量或工具時就不顯示那幾欄")
+    @Test("沒有用量時就不顯示那幾欄")
     func omitsMissingFields() {
         let box = LineBox()
-        TurnLog(logger: box.logger, chatID: "42").response(
-            step: 10, elapsed: .seconds(1), usage: nil, toolCount: 0)
+        TurnLog(logger: box.logger, chatID: "42").response(step: 10, elapsed: .seconds(1), usage: nil)
         #expect(box.lines == ["[42] ← 步驟 10  回應    1.0s"])
     }
 

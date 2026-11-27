@@ -35,10 +35,10 @@ struct TurnLog {
     }
 
     /// 收到回應。耗時是這一步送出到收到的時間，不含工具執行。
-    func response(step: Int, elapsed: Duration, usage: Usage?, toolCount: Int) {
+    /// 要跑幾個工具不寫在這裡：底下的工具行數就看得出來。
+    func response(step: Int, elapsed: Duration, usage: Usage?) {
         var line = "← 步驟 \(stepText(step))  回應  \(elapsed.secondsText.paddedLeft(to: 6))"
         if let usage { line += "  \(usage.summary)" }
-        if toolCount > 0 { line += "  工具 \(toolCount)" }
         write(line)
     }
 

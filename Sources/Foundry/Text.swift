@@ -20,6 +20,16 @@ extension String {
         return String(characters.prefix(max - 1)) + "…"
     }
 
+    /// 截成適合寫進 log 的一行：只取第一行，再截到指定寬度。
+    /// 被截掉的部分（不管是換行還是超長）都以省略號結尾，看得出後面還有東西。
+    public func firstLine(max: Int) -> String {
+        let line = prefix { !$0.isNewline }
+        let truncated = String(line).truncated(max: max)
+        // 原文有換行而且第一行沒被截過，省略號要自己補
+        if line.count < count && truncated.count == line.count { return truncated + "…" }
+        return truncated
+    }
+
     /// 左邊補空格到指定寬度，用來讓 log 的數字欄靠右對齊。超過寬度就原樣回傳。
     public func paddedLeft(to width: Int) -> String {
         let shortfall = width - count

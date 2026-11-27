@@ -6,17 +6,23 @@ import Testing
 
 @testable import JudgeKit
 
-/// 把 log 收進陣列，測試時用來檢查輸出了什麼
-actor LogCollector {
-    private(set) var lines: [String] = []
+/// 把 log 收進陣列，測試時用來檢查輸出了什麼。
+///
+/// 真正的 Logger 是同步寫出的，所以這裡也用鎖同步收集，順序才跟實際輸出一致。
+final class LogCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var collected: [String] = []
 
-    nonisolated func logger() -> Logger {
-        Logger { line in Task { await self.append(line) } }
+    func logger() -> Logger {
+        Logger { line in self.append(line) }
     }
 
-    func append(_ line: String) { lines.append(line) }
+    func append(_ line: String) { lock.withLock { collected.append(line) } }
 
-    /// 等到有符合條件的行出現（log 是非同步寫進來的）
+    var lines: [String] { lock.withLock { collected } }
+
+    /// 等到有符合條件的行出現（處理是在別的 Task 裡跑的）
+    @discardableResult
     func waitForLine(containing text: String) async throws -> String {
         let deadline = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < deadline {
@@ -51,7 +57,7 @@ struct LogTests {
 
         _ = try await collector.waitForLine(containing: "◀ 推論結束")
         try await collector.settle()
-        let lines = await collector.lines
+        let lines = collector.lines
         #expect(lines.count == 4)
         #expect(lines[0] == "[1] ▶ 推論開始")
         #expect(lines[1].contains("→ 步驟  1  送出  歷史 1 則"))
@@ -103,7 +109,7 @@ struct LogTests {
         _ = try await collector.waitForLine(containing: "出錯：炸了")
         try await collector.settle()
         // 開始、送出、結束三行，指令不產生任何 log
-        #expect(await collector.lines.count == 3)
+        #expect(collector.lines.count == 3)
         #expect(await channel.sentTexts[0].contains("炸了"))
     }
 }

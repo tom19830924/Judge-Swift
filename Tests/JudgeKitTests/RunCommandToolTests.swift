@@ -102,6 +102,15 @@ struct RunCommandToolTests {
         }
     }
 
+    @Test("log 摘要取指令的第一行")
+    func summarizesCommand() {
+        let tool = makeTool()
+        #expect(
+            tool.summary(input: ["command": "swift build 2>&1 | tail -2"]) == "swift build 2>&1 | tail -2")
+        #expect(tool.summary(input: ["command": "git commit -m \"標題\n\n內文\""]) == "git commit -m \"標題…")
+        #expect(tool.summary(input: [:]) == nil)
+    }
+
     @Test("說明裡寫出逾時的預設值和上限")
     func describesTimeouts() {
         let spec = makeTool().spec

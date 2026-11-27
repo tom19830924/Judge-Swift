@@ -30,6 +30,23 @@ struct TextTests {
         #expect("一二三四五".truncated(max: 3) == "一二…")
     }
 
+    @Test("單行又不長就原樣回傳")
+    func keepsSingleLine() {
+        #expect("swift build".firstLine(max: 80) == "swift build")
+    }
+
+    @Test("多行只取第一行，並標出後面還有東西")
+    func takesFirstLine() {
+        #expect("git commit -m \"標題\n\n內文\"".firstLine(max: 80) == "git commit -m \"標題…")
+    }
+
+    @Test("第一行太長就截斷，省略號不會重複")
+    func truncatesFirstLine() {
+        let text = String(repeating: "a", count: 100) + "\nb"
+        let result = text.firstLine(max: 10)
+        #expect(result == String(repeating: "a", count: 9) + "…")
+    }
+
     @Test("補空格到指定寬度，兩邊各一種")
     func padsToWidth() {
         #expect("12".paddedLeft(to: 5) == "   12")

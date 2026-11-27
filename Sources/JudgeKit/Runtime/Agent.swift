@@ -118,9 +118,7 @@ public actor Agent {
                 ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs))
             let calls = response.toolCalls
             stats.record(response.usage)
-            log.response(
-                step: step, elapsed: ContinuousClock.now - started, usage: response.usage,
-                toolCount: calls.count)
+            log.response(step: step, elapsed: ContinuousClock.now - started, usage: response.usage)
 
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !calls.isEmpty || !reply.isEmpty else {

@@ -39,9 +39,10 @@ public struct RunCommandTool: Tool {
         )
     }
 
-    /// 指令可能很長又多行，log 只留第一個詞（git、swift、xcodebuild…），看得出在做哪類事就夠
+    /// 指令可能很長又多行，log 只留第一行，長的截掉。細節欄在最右邊，長一點不傷對齊，
+    /// 真正會毀掉版面的是換行。
     public func summary(input: [String: JSONValue]) -> String? {
-        input["command"]?.stringValue?.split(whereSeparator: \.isWhitespace).first.map(String.init)
+        input["command"]?.stringValue?.firstLine(max: 80)
     }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
