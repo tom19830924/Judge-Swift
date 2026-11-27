@@ -1,3 +1,4 @@
+import Foundation
 import Foundry
 import Testing
 
@@ -20,6 +21,18 @@ struct LoggerTests {
     @Test("silent 什麼都不寫")
     func silentWritesNothing() {
         Logger.silent.log("不應該出現")
+    }
+
+    @Test("timestamped 在每行前面加上時分秒")
+    func addsTime() {
+        let box = Box()
+        let fixed = Date(timeIntervalSince1970: 1_700_000_000)
+        let logger = Logger { box.add($0) }.timestamped { fixed }
+        logger.log(tag: "x", "測試")
+
+        let expected = fixed.formatted(
+            Date.ISO8601FormatStyle(timeZone: .current).time(includingFractionalSeconds: false))
+        #expect(box.lines == ["\(expected) [x] 測試"])
     }
 
     @Test("多行會依序收到")

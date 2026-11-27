@@ -13,6 +13,18 @@ public struct Logger: Sendable {
     public static let standard = Logger {
         print($0)
         fflush(stdout)
+    }.timestamped()
+
+    /// 在每行前面加上本機時間，變成「HH:mm:ss 原本的內容」。
+    /// 時間來源可以注入，測試才有固定的輸出。
+    public func timestamped(now: @escaping @Sendable () -> Date = Date.init) -> Logger {
+        Logger { line in write("\(Logger.timeText(now())) \(line)") }
+    }
+
+    /// 只取時分秒：log 都是當下看的，日期反而佔位置
+    private static func timeText(_ date: Date) -> String {
+        date.formatted(
+            Date.ISO8601FormatStyle(timeZone: .current).time(includingFractionalSeconds: false))
     }
 
     /// 什麼都不做
