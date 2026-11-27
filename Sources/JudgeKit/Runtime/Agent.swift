@@ -139,10 +139,19 @@ public actor Agent {
 
             // 每個呼叫都要有對應的結果，API 才會接受下一次請求
             var results: [ToolResult] = []
+            var endsTurn = false
             for call in calls {
                 results.append(await runTool(call, chatID: chatID, log: log))
+                if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
             history.append(.toolResults(results))
+
+            // 終止型工具（例如 ask）已經把球交還給用戶，繼續追問模型只會讓它自言自語。
+            // 結果補完整才收工，下一則訊息才接得上。
+            if endsTurn {
+                histories[chatID] = trimmed(history)
+                return
+            }
         }
 
         histories[chatID] = trimmed(history)
@@ -159,11 +168,18 @@ public actor Agent {
         }
         log.tool(name: call.name, summary: tool.summary(input: call.input))
         do {
-            let output = try await tool.run(
-                input: call.input, context: ToolContext(chatID: chatID, logger: logger))
+            let output = try await tool.run(input: call.input, context: context(chatID: chatID))
             return ToolResult(callID: call.id, content: output.isEmpty ? "（沒有輸出）" : output)
         } catch {
             return ToolResult(callID: call.id, content: error.readableMessage, isError: true)
+        }
+    }
+
+    /// 工具跑起來的環境。問用戶的能力從這裡給出去，工具本身不用認識通訊軟體。
+    nonisolated func context(chatID: String) -> ToolContext {
+        let channel = channel
+        return ToolContext(chatID: chatID, logger: logger) { text, options in
+            try await channel.send(chatID: chatID, text: text, buttons: options)
         }
     }
 

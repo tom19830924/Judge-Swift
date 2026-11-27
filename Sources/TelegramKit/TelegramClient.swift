@@ -25,7 +25,8 @@ public struct TelegramClient: Sendable {
     /// 長輪詢拿更新。offset 要填上次拿到的最大 updateID + 1，否則會重複收到。
     /// timeout 是掛在伺服器端等待的秒數，期間沒有新訊息就回空陣列。
     public func getUpdates(
-        offset: Int64, timeout: Int = 30, allowedUpdates: [String] = ["message"],
+        offset: Int64, timeout: Int = 30,
+        allowedUpdates: [String] = ["message", "callback_query"],
     ) async throws -> [TelegramUpdate] {
         try await call(
             "getUpdates",
@@ -40,15 +41,42 @@ public struct TelegramClient: Sendable {
     }
 
     /// 送一則訊息。超過長度上限會自動拆成多則，回傳每一則的結果。
+    /// `replyMarkup` 的按鈕在拆成多則時只掛在最後一則，按鈕才會跟在完整內容的結尾。
     @discardableResult
-    public func sendMessage(chatID: String, text: String) async throws -> [TelegramSentMessage] {
+    public func sendMessage(
+        chatID: String, text: String, replyMarkup: InlineKeyboardMarkup? = nil,
+    ) async throws -> [TelegramSentMessage] {
         var sent: [TelegramSentMessage] = []
-        for part in text.chunked(max: Self.maxMessageLength) where !part.isEmpty {
-            sent.append(
-                try await call(
-                    "sendMessage", params: ["chat_id": .string(chatID), "text": .string(part)]))
+        let parts = text.chunked(max: Self.maxMessageLength).filter { !$0.isEmpty }
+        for (index, part) in parts.enumerated() {
+            var params: [String: JSONValue] = ["chat_id": .string(chatID), "text": .string(part)]
+            if let replyMarkup, index == parts.count - 1 {
+                params["reply_markup"] = replyMarkup.json
+            }
+            sent.append(try await call("sendMessage", params: params))
         }
         return sent
+    }
+
+    /// 回報已收到按鈕事件。不呼叫的話用戶手機上的按鈕會一直轉圈。
+    public func answerCallbackQuery(id: String) async throws {
+        let _: Bool = try await call(
+            "answerCallbackQuery", params: ["callback_query_id": .string(id)])
+    }
+
+    /// 改寫既有訊息的文字。`replyMarkup` 給空的按鈕組就會把按鈕移掉。
+    public func editMessageText(
+        chatID: String, messageID: Int64, text: String,
+        replyMarkup: InlineKeyboardMarkup? = .empty,
+    ) async throws {
+        var params: [String: JSONValue] = [
+            "chat_id": .string(chatID),
+            "message_id": .int(Int(messageID)),
+            "text": .string(text),
+        ]
+        if let replyMarkup { params["reply_markup"] = replyMarkup.json }
+        // 回傳可能是訊息也可能是 true（內容沒變時），兩種都不看
+        let _: JSONValue = try await call("editMessageText", params: params)
     }
 
     /// 顯示「正在輸入中」。效果只維持幾秒，要定期重送。

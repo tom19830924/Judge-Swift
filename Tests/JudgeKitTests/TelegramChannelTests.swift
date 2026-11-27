@@ -38,6 +38,17 @@ struct TelegramChannelTests {
         )
     }
 
+    func callback(
+        userID: Int64 = 42, data: String? = "是", chatType: String = "private",
+    ) -> TelegramCallbackQuery {
+        TelegramCallbackQuery(
+            id: "cb-1", from: TelegramUser(id: userID),
+            message: TelegramMessage(
+                messageID: 7, text: "要開始嗎？", chat: TelegramChat(id: 100, type: chatType)),
+            data: data,
+        )
+    }
+
     @Test("白名單內的私訊會被轉成內部訊息")
     func acceptsAllowedPrivateMessage() {
         #expect(
@@ -65,6 +76,81 @@ struct TelegramChannelTests {
         let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":1}}"#)
         try await makeChannel(transport).send(chatID: "100", text: "嗨")
         #expect(await transport.requests[0].url.path == "/botT/sendMessage")
+        #expect(try await transport.requestBody(0)["reply_markup"] == nil)
+    }
+
+    @Test("帶按鈕送出時，按鈕文字同時當成按下去回傳的資料")
+    func sendsButtons() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":1}}"#)
+        try await makeChannel(transport).send(chatID: "100", text: "要開始嗎？", buttons: ["是", "否"])
+        let keyboard = try await transport.requestBody(0)["reply_markup"]?["inline_keyboard"]
+        #expect(
+            keyboard
+                == .array([
+                    .array([["text": "是", "callback_data": "是"]]),
+                    .array([["text": "否", "callback_data": "否"]]),
+                ]))
+    }
+
+    @Test("按鈕文字超過 64 bytes 塞不進回傳資料，略過那一顆")
+    func dropsOverlongButtons() throws {
+        let long = String(repeating: "字", count: 30)
+        let markup = try #require(TelegramChannel.markup(for: ["好", long]))
+        #expect(markup.rows.count == 1)
+        #expect(markup.rows[0][0].text == "好")
+    }
+
+    @Test("沒有可用的按鈕時不送 reply_markup")
+    func omitsEmptyMarkup() {
+        #expect(TelegramChannel.markup(for: []) == nil)
+    }
+
+    @Test("按下按鈕等同用戶打出那段文字")
+    func convertsCallbackQuery() {
+        #expect(
+            converter().incoming(from: callback())
+                == IncomingMessage(chatID: "100", userID: "42", text: "是"))
+    }
+
+    @Test("白名單外的帳號按按鈕也被擋掉")
+    func rejectsCallbackFromUnknownUser() {
+        #expect(converter().incoming(from: callback(userID: 99)) == nil)
+    }
+
+    @Test("按鈕事件缺資料時忽略")
+    func ignoresCallbackWithoutData() {
+        #expect(converter().incoming(from: callback(data: nil)) == nil)
+    }
+
+    @Test("按完會回報收到，並把原訊息改成問題加答案、移除按鈕")
+    func settlesCallbackQuery() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
+        await makeChannel(transport).settle(callback())
+        #expect(await transport.requests[0].url.path == "/botT/answerCallbackQuery")
+        #expect(await transport.requests[1].url.path == "/botT/editMessageText")
+        let body = try await transport.requestBody(1)
+        #expect(body["text"] == "要開始嗎？ → 是")
+        #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
+    }
+
+    @Test("長輪詢把按鈕事件也交給 handler")
+    func pollsCallbackQuery() async throws {
+        let transport = FakeTransport(
+            replies: [
+                .json(
+                    """
+                    {"ok":true,"result":[{"update_id":5,"callback_query":{"id":"cb-1",
+                    "from":{"id":42},"data":"是","message":{"message_id":7,"text":"要開始嗎？",
+                    "chat":{"id":100,"type":"private"}}}}]}
+                    """)
+            ],
+            fallback: .json(#"{"ok":true,"result":[]}"#))
+        let channel = makeChannel(transport)
+        let received = Received()
+        let task = Task { try await channel.start { await received.add($0.text) } }
+        try await waitUntil { await received.texts == ["是"] }
+        task.cancel()
+        _ = try? await task.value
     }
 
     @Test("typing 會轉給 SDK")

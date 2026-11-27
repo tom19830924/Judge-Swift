@@ -72,7 +72,40 @@ struct TelegramClientTests {
         let body = try await transport.requestBody(0)
         #expect(body["offset"] == 3)
         #expect(body["timeout"] == 10)
-        #expect(body["allowed_updates"] == .array(["message"]))
+        #expect(body["allowed_updates"] == .array(["message", "callback_query"]))
+    }
+
+    @Test("按鈕掛在訊息下方，拆成多則時只掛最後一則")
+    func sendsInlineKeyboard() async throws {
+        let transport = FakeTransport(json: okMessage)
+        let text = String(repeating: "字", count: TelegramClient.maxMessageLength + 10)
+        try await makeClient(transport).sendMessage(
+            chatID: "100", text: text,
+            replyMarkup: InlineKeyboardMarkup(oneButtonPerRow: [
+                InlineKeyboardButton(text: "是", callbackData: "是")
+            ]))
+        #expect(try await transport.requestBody(0)["reply_markup"] == nil)
+        let keyboard = try await transport.requestBody(1)["reply_markup"]?["inline_keyboard"]
+        #expect(keyboard == .array([.array([["text": "是", "callback_data": "是"]])]))
+    }
+
+    @Test("answerCallbackQuery 帶上事件 ID")
+    func answersCallbackQuery() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
+        try await makeClient(transport).answerCallbackQuery(id: "cb-1")
+        #expect(await transport.requests[0].url.path == "/botT/answerCallbackQuery")
+        #expect(try await transport.requestBody(0)["callback_query_id"] == "cb-1")
+    }
+
+    @Test("editMessageText 預設送空的按鈕組，把按鈕清掉")
+    func editsMessageAndClearsButtons() async throws {
+        let transport = FakeTransport(json: okMessage)
+        try await makeClient(transport).editMessageText(chatID: "100", messageID: 7, text: "改好了")
+        let body = try await transport.requestBody(0)
+        #expect(await transport.requests[0].url.path == "/botT/editMessageText")
+        #expect(body["message_id"] == 7)
+        #expect(body["text"] == "改好了")
+        #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
     }
 
     @Test("長輪詢的逾時比伺服器端多留餘裕")

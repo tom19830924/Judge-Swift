@@ -33,6 +33,16 @@ public struct TelegramChannel: Channel {
             do {
                 for update in try await client.getUpdates(offset: offset) {
                     offset = update.updateID + 1
+                    if let query = update.callbackQuery {
+                        guard let incoming = incoming(from: query) else {
+                            // 不處理也要回覆，否則用戶手機上的按鈕會一直轉圈
+                            try? await client.answerCallbackQuery(id: query.id)
+                            continue
+                        }
+                        await settle(query)
+                        await onMessage(incoming)
+                        continue
+                    }
                     guard let incoming = incoming(from: update) else { continue }
                     await onMessage(incoming)
                 }
@@ -46,12 +56,34 @@ public struct TelegramChannel: Channel {
         }
     }
 
-    public func send(chatID: String, text: String) async throws {
-        try await client.sendMessage(chatID: chatID, text: text)
+    public func send(chatID: String, text: String, buttons: [String]) async throws {
+        try await client.sendMessage(
+            chatID: chatID, text: text, replyMarkup: Self.markup(for: buttons))
     }
 
     public func typing(chatID: String) async throws {
         try await client.sendChatAction(chatID: chatID)
+    }
+
+    /// 按鈕文字同時當成 callback_data：按下去就等於用戶打了那句話，不用在本地存任何狀態，
+    /// 重啟後舊訊息上的按鈕照樣能用。太長的塞不進 64 bytes 的 callback_data，直接略過。
+    static func markup(for buttons: [String]) -> InlineKeyboardMarkup? {
+        let usable =
+            buttons
+            .filter { $0.utf8.count <= InlineKeyboardButton.maxCallbackDataBytes }
+            .map { InlineKeyboardButton(text: $0, callbackData: $0) }
+        return usable.isEmpty ? nil : InlineKeyboardMarkup(oneButtonPerRow: usable)
+    }
+
+    /// 處理完按鈕事件：回報已收到（手機上的按鈕才會停止轉圈），並把原訊息改成
+    /// 「問題 → 選項」且移除按鈕，避免重複按。失敗不影響訊息本身的處理。
+    func settle(_ query: TelegramCallbackQuery) async {
+        try? await client.answerCallbackQuery(id: query.id)
+        guard let message = query.message, let choice = query.data else { return }
+        let question = message.text ?? ""
+        try? await client.editMessageText(
+            chatID: String(message.chat.id), messageID: message.messageID,
+            text: question.isEmpty ? choice : "\(question) → \(choice)")
     }
 
     /// 把一筆 update 轉成內部訊息；不該處理的（非私訊、不在白名單、沒有文字）回 nil
@@ -59,12 +91,23 @@ public struct TelegramChannel: Channel {
         guard let message = update.message, let text = message.text, let from = message.from else {
             return nil
         }
+        return incoming(text: text, from: from, chat: message.chat)
+    }
+
+    /// 按下按鈕等同用戶把按鈕上的字打出來傳送，所以轉成一般的訊息，Agent 不用認識按鈕
+    func incoming(from query: TelegramCallbackQuery) -> IncomingMessage? {
+        guard let data = query.data, let chat = query.message?.chat else { return nil }
+        return incoming(text: data, from: query.from, chat: chat)
+    }
+
+    /// 白名單和私訊的檢查，訊息和按鈕事件共用
+    func incoming(text: String, from: TelegramUser, chat: TelegramChat) -> IncomingMessage? {
         let userID = String(from.id)
-        guard message.chat.type == "private", allowedUserIDs.contains(userID) else {
-            logger.log("忽略：帳號 \(userID)，聊天類型 \(message.chat.type)")
+        guard chat.type == "private", allowedUserIDs.contains(userID) else {
+            logger.log("忽略：帳號 \(userID)，聊天類型 \(chat.type)")
             return nil
         }
-        return IncomingMessage(chatID: String(message.chat.id), userID: userID, text: text)
+        return IncomingMessage(chatID: String(chat.id), userID: userID, text: text)
     }
 }
 

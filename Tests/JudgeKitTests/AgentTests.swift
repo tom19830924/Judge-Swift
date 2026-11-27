@@ -277,8 +277,51 @@ struct AgentToolLoopTests {
         #expect(await model.requests[2].messages == [.user("B")])
     }
 
-    @Test("工具結果不能當歷史的開頭")
-    func trimKeepsValidStart() async throws {
+    @Test("終止型工具跑完就結束這一輪，不再問模型")
+    func stopsAfterTerminatingTool() async throws {
+        let tool = FakeTool(output: "已送出問題", endsTurn: true)
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("不該問到這句")])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        await send(agent, "A")
+
+        #expect(await model.requests.count == 1)
+        // 問題是工具自己送出去的，這一輪不再送別的訊息給用戶
+        #expect(await channel.sentTexts.isEmpty)
+    }
+
+    @Test("終止型工具的呼叫和結果都留在歷史裡，下一則訊息接得上")
+    func keepsHistoryAfterTerminatingTool() async throws {
+        let tool = FakeTool(output: "已送出問題", endsTurn: true)
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("好")])
+        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [tool])
+        await send(agent, "A")
+        await send(agent, "是")
+
+        #expect(
+            await model.requests[1].messages == [
+                .user("A"),
+                Message(role: .assistant, content: [.toolCall(ToolCall(id: "call-1", name: "fake_tool"))]),
+                .toolResults([ToolResult(callID: "call-1", content: "已送出問題")]),
+                .user("是"),
+            ])
+    }
+
+    @Test("工具能透過 context 把問題和選項送給用戶")
+    func toolCanAskUser() async throws {
+        let tool = FakeTool(endsTurn: true)
+        let model = FakeModel(replies: [.toolCall("fake_tool")])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        await send(agent, "A")
+
+        let context = try #require(await tool.contexts.first)
+        try await context.ask("要開始嗎？", ["是", "否"])
+        #expect(await channel.sentTexts == ["要開始嗎？"])
+        #expect(await channel.sentButtons == [["是", "否"]])
+    }
+
+    @Test("工具結果不能當歷史的開頭") func trimKeepsValidStart() async throws {
         let agent = Agent(
             model: FakeModel(replies: []), channel: FakeChannel(), maxHistory: 3, logger: .silent,
         ) { "系統提示" }

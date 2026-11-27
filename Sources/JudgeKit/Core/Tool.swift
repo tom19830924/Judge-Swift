@@ -34,10 +34,19 @@ public struct ToolContext: Sendable {
     /// 哪個聊天室叫的
     public var chatID: String
     public var logger: Logger
+    /// 把問題連同選項送給用戶。實作由 Agent 注入；沒注入時呼叫會失敗，
+    /// 這樣單獨跑工具的測試不需要準備通訊軟體。
+    public var ask: @Sendable (_ text: String, _ options: [String]) async throws -> Void
 
-    public init(chatID: String, logger: Logger = .standard) {
+    public init(
+        chatID: String, logger: Logger = .standard,
+        ask: @escaping @Sendable (String, [String]) async throws -> Void = { _, _ in
+            throw ToolError.failed("現在沒辦法問用戶問題")
+        },
+    ) {
         self.chatID = chatID
         self.logger = logger
+        self.ask = ask
     }
 }
 
@@ -49,11 +58,15 @@ public protocol Tool: Sendable {
     /// log 裡附在工具名稱後面的一句話，讓人一眼看出這次要做什麼（讀哪個檔、跑哪個指令）。
     /// 預設不顯示，由各工具自己決定要露出哪個參數。
     func summary(input: [String: JSONValue]) -> String?
+    /// 這個工具跑完就結束這一輪推論，不再追問模型。
+    /// 用在把球交還給用戶的工具（例如 ask）：問完就該等回答，繼續問模型只會讓它自言自語。
+    var endsTurn: Bool { get }
 }
 
 extension Tool {
     public var name: String { spec.name }
     public func summary(input: [String: JSONValue]) -> String? { nil }
+    public var endsTurn: Bool { false }
 }
 
 /// 工具執行時的錯誤。訊息會原樣回給模型，所以要寫清楚哪裡不對。

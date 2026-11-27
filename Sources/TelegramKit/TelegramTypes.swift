@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 
 // Telegram Bot API 的資料型別。只定義目前用得到的欄位。
 
@@ -43,18 +44,81 @@ public struct TelegramMessage: Decodable, Sendable, Hashable {
     }
 }
 
+/// 用戶按下 inline 按鈕後送來的事件。
+/// `data` 是當初掛在按鈕上的 callback_data；`message` 是按鈕所在的那則訊息。
+public struct TelegramCallbackQuery: Decodable, Sendable, Hashable {
+    public var id: String
+    public var from: TelegramUser
+    public var message: TelegramMessage?
+    public var data: String?
+
+    public init(
+        id: String, from: TelegramUser, message: TelegramMessage? = nil, data: String? = nil
+    ) {
+        self.id = id
+        self.from = from
+        self.message = message
+        self.data = data
+    }
+}
+
 public struct TelegramUpdate: Decodable, Sendable, Hashable {
     public var updateID: Int64
     public var message: TelegramMessage?
+    public var callbackQuery: TelegramCallbackQuery?
 
-    public init(updateID: Int64, message: TelegramMessage? = nil) {
+    public init(
+        updateID: Int64, message: TelegramMessage? = nil,
+        callbackQuery: TelegramCallbackQuery? = nil,
+    ) {
         self.updateID = updateID
         self.message = message
+        self.callbackQuery = callbackQuery
     }
 
     enum CodingKeys: String, CodingKey {
         case updateID = "update_id"
         case message
+        case callbackQuery = "callback_query"
+    }
+}
+
+/// 掛在訊息下方的一顆按鈕。按下去會送回 `callbackData`，不會佔住輸入法鍵盤。
+public struct InlineKeyboardButton: Sendable, Hashable {
+    /// Telegram 規定 callback_data 最多 64 bytes（UTF-8）
+    public static let maxCallbackDataBytes = 64
+
+    public var text: String
+    public var callbackData: String
+
+    public init(text: String, callbackData: String) {
+        self.text = text
+        self.callbackData = callbackData
+    }
+
+    var json: JSONValue {
+        ["text": .string(text), "callback_data": .string(callbackData)]
+    }
+}
+
+/// 一整組 inline 按鈕，外層是列、內層是同一列裡的按鈕。
+/// 空的 `rows` 代表移除按鈕（editMessageText 送這個就會把按鈕清掉）。
+public struct InlineKeyboardMarkup: Sendable, Hashable {
+    public static let empty = InlineKeyboardMarkup(rows: [])
+
+    public var rows: [[InlineKeyboardButton]]
+
+    public init(rows: [[InlineKeyboardButton]]) {
+        self.rows = rows
+    }
+
+    /// 一列一顆，手機上最好按
+    public init(oneButtonPerRow buttons: [InlineKeyboardButton]) {
+        self.init(rows: buttons.map { [$0] })
+    }
+
+    var json: JSONValue {
+        ["inline_keyboard": .array(rows.map { .array($0.map(\.json)) })]
     }
 }
 

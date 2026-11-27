@@ -4,7 +4,7 @@ import JudgeKit
 
 /// 測試用的假通訊軟體：記下送出的訊息，可以餵入預先排好的來訊。
 public actor FakeChannel: Channel {
-    public private(set) var sent: [(chatID: String, text: String)] = []
+    public private(set) var sent: [(chatID: String, text: String, buttons: [String])] = []
     public private(set) var typingCount = 0
     private var incoming: [IncomingMessage]
 
@@ -17,8 +17,8 @@ public actor FakeChannel: Channel {
         incoming = []
     }
 
-    public func send(chatID: String, text: String) async throws {
-        sent.append((chatID, text))
+    public func send(chatID: String, text: String, buttons: [String]) async throws {
+        sent.append((chatID, text, buttons))
     }
 
     public func typing(chatID: String) async throws {
@@ -26,6 +26,8 @@ public actor FakeChannel: Channel {
     }
 
     public var sentTexts: [String] { sent.map(\.text) }
+    /// 每一則送出的訊息帶了哪些按鈕
+    public var sentButtons: [[String]] { sent.map(\.buttons) }
 }
 
 /// 測試用的假模型：按照排好的結果依序回答，並記下收到的請求。
@@ -80,18 +82,23 @@ public actor FakeTool: Tool {
     }
 
     public nonisolated let spec: ToolSpec
+    /// 設成 true 模擬 ask 這類把球交還給用戶、跑完就結束一輪的工具
+    public nonisolated let endsTurn: Bool
     private var outcomes: [Outcome]
     public private(set) var calls: [[String: JSONValue]] = []
+    /// 工具收到的環境，測試用來確認 Agent 有把問用戶的能力接上
+    public private(set) var contexts: [ToolContext] = []
 
-    public init(name: String = "fake_tool", outcomes: [Outcome]) {
+    public init(name: String = "fake_tool", outcomes: [Outcome], endsTurn: Bool = false) {
         self.spec = ToolSpec(
             name: name, description: "測試用的工具",
             inputSchema: ToolSpec.objectSchema(["value": "任意值"]))
         self.outcomes = outcomes
+        self.endsTurn = endsTurn
     }
 
-    public init(name: String = "fake_tool", output: String = "做好了") {
-        self.init(name: name, outcomes: [.output(output)])
+    public init(name: String = "fake_tool", output: String = "做好了", endsTurn: Bool = false) {
+        self.init(name: name, outcomes: [.output(output)], endsTurn: endsTurn)
     }
 
     /// log 會顯示這個，測試用來確認 Agent 有把工具自己的摘要印出來
@@ -101,6 +108,7 @@ public actor FakeTool: Tool {
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         calls.append(input)
+        contexts.append(context)
         guard !outcomes.isEmpty else { return "做好了" }
         switch outcomes.removeFirst() {
         case .output(let text): return text

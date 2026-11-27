@@ -120,12 +120,3 @@ struct RunCommandToolTests {
         #expect(spec.inputSchema["required"] == ["command"])
     }
 }
-
-@Suite("預設工具組")
-struct DefaultToolsTests {
-    @Test("四個工具：讀、寫、改、跑指令")
-    func listsTools() {
-        let tools = DefaultTools.all(workdir: "/tmp", secretKeys: [])
-        #expect(tools.map(\.name) == ["read_file", "write_file", "edit_file", "run_command"])
-    }
-}
