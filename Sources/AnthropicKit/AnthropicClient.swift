@@ -54,9 +54,13 @@ public struct AnthropicClient: Sendable {
     }
 
     /// 用這個用戶端的 model 和 maxTokens 組一個請求，省得每次都填
-    public func makeRequest(system: [AnthropicContentBlock], messages: [AnthropicMessage]) -> AnthropicRequest
-    {
-        AnthropicRequest(model: model, maxTokens: maxTokens, system: system, messages: messages)
+    public func makeRequest(
+        system: [AnthropicContentBlock], messages: [AnthropicMessage], tools: [AnthropicTool] = [],
+    ) -> AnthropicRequest {
+        AnthropicRequest(
+            model: model, maxTokens: maxTokens, system: system, messages: messages,
+            tools: tools.isEmpty ? nil : tools,
+        )
     }
 
     /// 從 400 的錯誤內容判斷是不是上下文超長

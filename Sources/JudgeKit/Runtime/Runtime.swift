@@ -56,7 +56,14 @@ public enum Runtime {
 
         let identityPath = paths.identity
         let channelName = channelKind.displayName
-        let agent = Agent(model: model, channel: channel, logger: logger) {
+        // 機密不傳給子程序：指令跑起來的程式看不到 API key 和 bot token
+        let secretKeys = (provider.fields + channelKind.fields).filter(\.secret).map(\.key)
+        let agent = Agent(
+            model: model,
+            channel: channel,
+            tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys),
+            logger: logger,
+        ) {
             SystemPrompt(identityPath: identityPath, channelName: channelName).text
         }
 
@@ -64,7 +71,7 @@ public enum Runtime {
             agent: agent,
             channel: channel,
             // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
-            banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）",
+            banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）\n工作目錄：\(cwd)",
         )
     }
 

@@ -3,6 +3,9 @@
 個人代理人程式。在 Telegram 跟它對話，它用大型語言模型回應。
 替換身分（IDENTITY.md）就能組成不同用途的代理人。
 
+對話時它可以用工具：讀檔、寫檔、改檔、在工作目錄跑 bash 指令。
+工作目錄就是啟動 `judge` 的那個資料夾。
+
 ## 跑起來
 
 ```
@@ -42,9 +45,13 @@ Judge 本體：
   - `Core/` — 與服務商、通訊軟體無關的型別和協定
   - `Adapters/` — 把外部 SDK 接到 Core 的協定上
   - `Runtime/` — 設定、組裝、對話迴圈
+  - `Tools/` — 模型可以呼叫的工具
 - `JudgeCLI` — 進入點，產生 `judge` 指令
 
 加一個新的模型服務商：寫一個獨立的 SDK，在 `Adapters/` 加轉接器和 `ProviderDefinition`，再登記到 `Registry`。
+
+加一個工具：在 `Tools/` 實作 `Tool` 協定，再加進 `DefaultTools`。工具不直接碰 `Channel`，
+要跟用戶互動一律透過 `ToolContext`。
 
 ## 開發
 

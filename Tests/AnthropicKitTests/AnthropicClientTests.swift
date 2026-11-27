@@ -102,6 +102,57 @@ struct AnthropicClientTests {
         let request = client.makeRequest(system: [.text("S")], messages: [.user("嗨")])
         #expect(request.model == "m")
         #expect(request.maxTokens == 42)
+        // 沒工具時整個欄位不送：有些相容閘道不接受空陣列
+        #expect(request.tools == nil)
+    }
+
+    @Test("工具的 block 和定義編碼成 API 的欄位名稱")
+    func encodesToolWireFormat() async throws {
+        let transport = FakeTransport(json: successBody)
+        let withTools = AnthropicRequest(
+            model: "m", maxTokens: 1, system: [.text("S")],
+            messages: [
+                AnthropicMessage(
+                    role: .assistant,
+                    content: [.toolUse(id: "c1", name: "read_file", input: ["path": "a.txt"])]),
+                AnthropicMessage(
+                    role: .user, content: [.toolResult(toolUseID: "c1", content: "內容", isError: true)]),
+            ],
+            tools: [AnthropicTool(name: "read_file", description: "讀檔", inputSchema: ["type": "object"])],
+        )
+        _ = try await makeClient(transport).send(withTools)
+        let body = try await transport.requestBody(0)
+
+        let call = body["messages"]?.arrayValue?[0]["content"]?.arrayValue?[0]
+        #expect(call?["type"] == "tool_use")
+        #expect(call?["id"] == "c1")
+        #expect(call?["input"]?["path"] == "a.txt")
+
+        let result = body["messages"]?.arrayValue?[1]["content"]?.arrayValue?[0]
+        #expect(result?["type"] == "tool_result")
+        #expect(result?["tool_use_id"] == "c1")
+        #expect(result?["content"] == "內容")
+        #expect(result?["is_error"] == true)
+
+        #expect(body["tools"]?.arrayValue?[0]["input_schema"]?["type"] == "object")
+        // 用不到的欄位不要出現在線路上
+        #expect(call?["text"] == nil)
+        #expect(result?["name"] == nil)
+    }
+
+    @Test("回應裡的 tool_use 解得出 id、名稱和參數")
+    func parsesToolUse() async throws {
+        let body = """
+            {"content":[{"type":"tool_use","id":"c1","name":"read_file","input":{"path":"a.txt"}}],
+            "stop_reason":"tool_use"}
+            """
+        let response = try await makeClient(FakeTransport(json: body)).send(request())
+        #expect(response.stopReason == "tool_use")
+        #expect(response.content[0].id == "c1")
+        #expect(response.content[0].name == "read_file")
+        #expect(response.content[0].input?["path"]?.stringValue == "a.txt")
+        // tool_use 不是文字，不該被接進去
+        #expect(response.text.isEmpty)
     }
 
     @Test("上下文超長的 400 會轉成專屬錯誤")

@@ -1,7 +1,41 @@
 import Foundation
 import Foundry
 
-/// 一則對話訊息。第一版只有純文字，之後要支援工具呼叫時再擴充成多個 block。
+/// 訊息裡的一塊內容。有了工具之後，一則訊息可能同時有文字和工具呼叫，所以用 block 陣列表示。
+public enum ContentBlock: Sendable, Hashable, Codable {
+    case text(String)
+    case toolCall(ToolCall)
+    case toolResult(ToolResult)
+}
+
+/// 模型要求執行的一次工具呼叫。id 由模型給，用來把結果配回去。
+public struct ToolCall: Sendable, Hashable, Codable, Identifiable {
+    public var id: String
+    public var name: String
+    public var input: [String: JSONValue]
+
+    public init(id: String, name: String, input: [String: JSONValue] = [:]) {
+        self.id = id
+        self.name = name
+        self.input = input
+    }
+}
+
+/// 一次工具呼叫的結果。失敗也要回傳（isError），模型才知道出了什麼事、能改用別的做法。
+public struct ToolResult: Sendable, Hashable, Codable {
+    /// 對應的 ``ToolCall/id``
+    public var callID: String
+    public var content: String
+    public var isError: Bool
+
+    public init(callID: String, content: String, isError: Bool = false) {
+        self.callID = callID
+        self.content = content
+        self.isError = isError
+    }
+}
+
+/// 一則對話訊息。工具結果掛在 user 角色上，這是 Messages API 的規定。
 public struct Message: Sendable, Hashable, Codable {
     public enum Role: String, Sendable, Codable {
         case user
@@ -9,20 +43,45 @@ public struct Message: Sendable, Hashable, Codable {
     }
 
     public var role: Role
-    public var text: String
+    public var content: [ContentBlock]
 
-    public init(role: Role, text: String) {
+    public init(role: Role, content: [ContentBlock]) {
         self.role = role
-        self.text = text
+        self.content = content
     }
 
-    public static func user(_ text: String) -> Message { Message(role: .user, text: text) }
-    public static func assistant(_ text: String) -> Message { Message(role: .assistant, text: text) }
+    public static func user(_ text: String) -> Message {
+        Message(role: .user, content: [.text(text)])
+    }
+
+    public static func assistant(_ text: String) -> Message {
+        Message(role: .assistant, content: [.text(text)])
+    }
+
+    /// 一輪工具執行的結果合成一則訊息，順序要跟當初的呼叫一致
+    public static func toolResults(_ results: [ToolResult]) -> Message {
+        Message(role: .user, content: results.map { .toolResult($0) })
+    }
+
+    /// 所有文字塊接起來
+    public var text: String {
+        content.compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
+    }
+
+    public var toolCalls: [ToolCall] {
+        content.compactMap { if case .toolCall(let call) = $0 { return call } else { return nil } }
+    }
+
+    /// 用戶自己打的訊息（不是工具結果）。裁切歷史時，對話只能從這種訊息開始。
+    public var isUserText: Bool {
+        role == .user && !content.contains { if case .toolResult = $0 { return true } else { return false } }
+    }
 }
 
 /// 模型為什麼停下來。rawValue 之外的字串都歸到 other，原始字串留在 ModelResponse.rawStopReason。
 public enum StopReason: String, Sendable, Hashable {
     case end
+    case toolUse
     case maxTokens
     case other
 }
@@ -58,25 +117,47 @@ public struct Usage: Sendable, Hashable {
 public struct ModelRequest: Sendable {
     public var system: String
     public var messages: [Message]
+    /// 這次允許模型使用的工具。空的就是不給工具。
+    public var tools: [ToolSpec]
 
-    public init(system: String, messages: [Message]) {
+    public init(system: String, messages: [Message], tools: [ToolSpec] = []) {
         self.system = system
         self.messages = messages
+        self.tools = tools
     }
 }
 
 public struct ModelResponse: Sendable {
-    public var text: String
+    /// 模型這一輪產生的內容，只會有文字和工具呼叫
+    public var content: [ContentBlock]
     public var stopReason: StopReason
     /// 服務商回傳的原始字串（stopReason 只是歸類），空回應時才查得出真正原因
     public var rawStopReason: String?
     public var usage: Usage?
 
-    public init(text: String, stopReason: StopReason, rawStopReason: String? = nil, usage: Usage? = nil) {
-        self.text = text
+    public init(
+        content: [ContentBlock], stopReason: StopReason, rawStopReason: String? = nil,
+        usage: Usage? = nil,
+    ) {
+        self.content = content
         self.stopReason = stopReason
         self.rawStopReason = rawStopReason
         self.usage = usage
+    }
+
+    public init(text: String, stopReason: StopReason, rawStopReason: String? = nil, usage: Usage? = nil) {
+        self.init(
+            content: text.isEmpty ? [] : [.text(text)], stopReason: stopReason,
+            rawStopReason: rawStopReason, usage: usage)
+    }
+
+    /// 所有文字塊接起來
+    public var text: String {
+        content.compactMap { if case .text(let text) = $0 { return text } else { return nil } }.joined()
+    }
+
+    public var toolCalls: [ToolCall] {
+        content.compactMap { if case .toolCall(let call) = $0 { return call } else { return nil } }
     }
 }
 

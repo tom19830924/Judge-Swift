@@ -33,7 +33,8 @@ struct RuntimeTests {
     func preparesAgent() throws {
         try withAgent { cwd in
             let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
-            #expect(launch.banner == "Judge 已啟動：demo（Telegram × claude-test）")
+            #expect(launch.banner.contains("Judge 已啟動：demo（Telegram × claude-test）"))
+            #expect(launch.banner.contains(cwd))
         }
     }
 

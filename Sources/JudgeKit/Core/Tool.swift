@@ -1,0 +1,89 @@
+import Foundation
+import Foundry
+
+/// 一個工具的對外描述：模型看到的就是這些，用來決定要不要呼叫、怎麼填參數。
+public struct ToolSpec: Sendable, Hashable, Codable {
+    public var name: String
+    public var description: String
+    /// JSON Schema，描述 input 的形狀
+    public var inputSchema: JSONValue
+
+    public init(name: String, description: String, inputSchema: JSONValue) {
+        self.name = name
+        self.description = description
+        self.inputSchema = inputSchema
+    }
+
+    /// 參數都是必填字串時的簡便寫法：欄位名稱對說明，順序決定 required 的順序
+    public static func objectSchema(_ properties: KeyValuePairs<String, String>) -> JSONValue {
+        var fields: [String: JSONValue] = [:]
+        for (name, description) in properties {
+            fields[name] = ["type": "string", "description": .string(description)]
+        }
+        return [
+            "type": "object",
+            "properties": .object(fields),
+            "required": .array(properties.map { .string($0.key) }),
+        ]
+    }
+}
+
+/// 執行工具時的環境。工具不直接碰 ``Channel``：之後要加核准、問用戶，都從這裡長出來，
+/// 工具本身不用認識通訊軟體。
+public struct ToolContext: Sendable {
+    /// 哪個聊天室叫的
+    public var chatID: String
+    public var logger: Logger
+
+    public init(chatID: String, logger: Logger = .standard) {
+        self.chatID = chatID
+        self.logger = logger
+    }
+}
+
+/// 模型可以呼叫的一件事。丟出錯誤代表這次呼叫失敗，訊息會回給模型，讓它換個做法。
+/// 被取消（Task cancellation）時要盡快停下來。
+public protocol Tool: Sendable {
+    var spec: ToolSpec { get }
+    func run(input: [String: JSONValue], context: ToolContext) async throws -> String
+}
+
+extension Tool {
+    public var name: String { spec.name }
+}
+
+/// 工具執行時的錯誤。訊息會原樣回給模型，所以要寫清楚哪裡不對。
+public enum ToolError: DescribedError {
+    case unknownTool(name: String)
+    case invalidArgument(name: String, reason: String)
+    case failed(String)
+
+    public var message: String {
+        switch self {
+        case .unknownTool(let name): return "沒有這個工具：\(name)"
+        case .invalidArgument(let name, let reason): return "參數 \(name) \(reason)"
+        case .failed(let detail): return detail
+        }
+    }
+}
+
+extension [String: JSONValue] {
+    /// 取出必填的字串參數
+    /// - Throws: ``ToolError/invalidArgument(name:reason:)`` 如果缺少或型別不對
+    public func requireString(_ key: String) throws -> String {
+        guard let value = self[key]?.stringValue else {
+            throw ToolError.invalidArgument(name: key, reason: "必須是字串")
+        }
+        return value
+    }
+
+    /// 取出選填的整數參數。沒給就用預設值，型別不對就報錯。
+    /// - Throws: ``ToolError/invalidArgument(name:reason:)`` 如果型別不對
+    public func optionalInt(_ key: String, default fallback: Int) throws -> Int {
+        guard let value = self[key], value != .null else { return fallback }
+        guard let number = value.intValue else {
+            throw ToolError.invalidArgument(name: key, reason: "必須是數字")
+        }
+        return number
+    }
+}

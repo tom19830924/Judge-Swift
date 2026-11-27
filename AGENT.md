@@ -26,7 +26,7 @@ HTTPKit          只依賴 Foundry
   ↑
 AnthropicKit / TelegramKit    外部服務的 SDK，各自獨立
   ↑
-JudgeKit         Core / Adapters / Runtime
+JudgeKit         Core / Adapters / Runtime / Tools
   ↑
 JudgeCLI         進入點
 ```
@@ -39,6 +39,8 @@ JudgeCLI         進入點
   換掉 LLM 服務商時，SDK 不用改。
 - 翻譯的工作全部在 `JudgeKit/Adapters/`：把 SDK 的型別轉成 Core 的型別、把服務商的錯誤
   翻成通用的 `ModelError`。
+- `JudgeKit/Tools/` 裡的工具不能直接碰 `Channel`。要跟用戶互動（問問題、要核准）一律走
+  `ToolContext`，工具本身不用認識通訊軟體。
 - `JudgeCLI` 只有幾行，邏輯一律放 `JudgeKit`（library 才測得到）。
 
 加一個新的模型服務商：
@@ -46,6 +48,8 @@ JudgeCLI         進入點
 1. 寫獨立的 SDK target（不認識 Judge）
 2. `JudgeKit/Adapters/` 加轉接器 + `ProviderDefinition`
 3. `Registry` 加一行
+
+加一個工具：在 `JudgeKit/Tools/` 實作 `Tool` 協定，再加進 `DefaultTools`。
 
 ## 程式風格
 

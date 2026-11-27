@@ -1,14 +1,17 @@
 import Foundation
 import Foundry
 
-/// 對話迴圈：收到訊息 → 加進這個聊天室的歷史 → 問模型 → 回覆。
-/// 第一版沒有工具、沒有持久化，重啟後對話從頭開始。
+/// 對話迴圈：收到訊息 → 加進這個聊天室的歷史 → 問模型 → 模型要用工具就執行再問一次 → 回覆。
+/// 還沒有持久化，重啟後對話從頭開始。
 public actor Agent {
     let model: any ModelClient
     let channel: any Channel
     /// 每次推論都重讀，改完 IDENTITY.md 不用重啟
     let systemPrompt: @Sendable () -> String
     let logger: Logger
+    /// 模型能用的工具，用名稱查
+    let tools: [String: any Tool]
+    let toolSpecs: [ToolSpec]
     /// 每個聊天室各自的對話歷史
     var histories: [String: [Message]] = [:]
     /// 每個聊天室最新排進去的工作，串起來確保同一個聊天室一次只處理一則訊息
@@ -16,6 +19,8 @@ public actor Agent {
     var nextQueueId = 0
     /// 歷史最多留幾則，超過就丟掉最舊的（第一版的簡單防爆機制）
     let maxHistory: Int
+    /// 一則訊息最多做幾輪推論，防止工具迴圈停不下來
+    let maxSteps: Int
     /// 多久重送一次「正在輸入中」。Telegram 的效果只維持幾秒，所以要比那個短。
     let typingInterval: Duration
 
@@ -28,14 +33,19 @@ public actor Agent {
     public init(
         model: any ModelClient,
         channel: any Channel,
+        tools: [any Tool] = [],
         maxHistory: Int = 100,
+        maxSteps: Int = 30,
         typingInterval: Duration = .seconds(4),
         logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
     ) {
         self.model = model
         self.channel = channel
+        self.tools = Dictionary(tools.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
+        self.toolSpecs = tools.map(\.spec)
         self.maxHistory = maxHistory
+        self.maxSteps = maxSteps
         self.typingInterval = typingInterval
         self.logger = logger
         self.systemPrompt = systemPrompt
@@ -80,25 +90,65 @@ public actor Agent {
         defer { typing.cancel() }
 
         do {
+            try await runTurn(chatID: chatID, history: &history)
+        } catch {
+            // 這一輪失敗就整輪不留進歷史：半截的工具呼叫沒有對應結果，下次會被 API 拒絕
+            try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
+        }
+    }
+
+    /// 一則用戶訊息的處理過程：問模型，模型要用工具就執行再問，直到它給出最終回覆。
+    /// 中間的過程只留在歷史裡，只有最後的文字會送給用戶。
+    func runTurn(chatID: String, history: inout [Message]) async throws {
+        for _ in 1...max(maxSteps, 1) {
             let response = try await model.complete(
-                ModelRequest(system: systemPrompt(), messages: history))
+                ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs))
             if let usage = response.usage { logger.log(tag: chatID, usage.summary) }
 
+            let calls = response.toolCalls
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if reply.isEmpty {
-                // 空回應不留進歷史，否則下一輪會送出空訊息被 API 拒絕
+            guard !calls.isEmpty || !reply.isEmpty else {
+                // 沒工具可跑也沒話可說。這種內容不留進歷史，否則下一輪會送出空訊息被 API 拒絕
                 histories[chatID] = trimmed(history)
                 try await channel.send(
                     chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return
             }
+            history.append(Message(role: .assistant, content: response.content))
 
-            history.append(.assistant(reply))
-            histories[chatID] = trimmed(history)
-            try await channel.send(chatID: chatID, text: reply)
+            guard !calls.isEmpty else {
+                // 講完話、沒有要用工具，這一輪就結束
+                histories[chatID] = trimmed(history)
+                try await channel.send(chatID: chatID, text: reply)
+                return
+            }
+
+            // 每個呼叫都要有對應的結果，API 才會接受下一次請求
+            var results: [ToolResult] = []
+            for call in calls {
+                results.append(await runTool(call, chatID: chatID))
+            }
+            history.append(.toolResults(results))
+        }
+
+        histories[chatID] = trimmed(history)
+        try await channel.send(
+            chatID: chatID, text: "已達單則訊息的步數上限（\(maxSteps)），先停在這裡。回覆「繼續」可以接著做。")
+    }
+
+    /// 執行一個工具。失敗不中斷整輪：把錯誤訊息回給模型，讓它換個做法。
+    func runTool(_ call: ToolCall, chatID: String) async -> ToolResult {
+        logger.log(tag: chatID, "工具 \(call.name)")
+        guard let tool = tools[call.name] else {
+            return ToolResult(
+                callID: call.id, content: ToolError.unknownTool(name: call.name).message, isError: true)
+        }
+        do {
+            let output = try await tool.run(
+                input: call.input, context: ToolContext(chatID: chatID, logger: logger))
+            return ToolResult(callID: call.id, content: output.isEmpty ? "（沒有輸出）" : output)
         } catch {
-            // 這一輪失敗就不把用戶訊息留在歷史裡，下次重問才不會帶著半截對話
-            try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
+            return ToolResult(callID: call.id, content: error.readableMessage, isError: true)
         }
     }
 
@@ -128,11 +178,12 @@ public actor Agent {
         }
     }
 
-    /// 超過上限就丟掉最舊的。丟完開頭若是模型回覆就一併丟掉，因為對話必須從用戶訊息開始。
+    /// 超過上限就丟掉最舊的。丟完開頭要是用戶自己打的訊息：
+    /// 模型回覆和工具結果都不能當開頭（工具結果會找不到對應的呼叫，API 會拒絕）。
     func trimmed(_ history: [Message]) -> [Message] {
         guard history.count > maxHistory else { return history }
         var kept = Array(history.suffix(maxHistory))
-        while let first = kept.first, first.role == .assistant { kept.removeFirst() }
+        while let first = kept.first, !first.isUserText { kept.removeFirst() }
         return kept
     }
 }

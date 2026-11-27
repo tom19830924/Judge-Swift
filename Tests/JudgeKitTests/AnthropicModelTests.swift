@@ -46,7 +46,7 @@ struct AnthropicModelTests {
         #expect(AnthropicModel.stopReason(from: "end_turn") == .end)
         #expect(AnthropicModel.stopReason(from: "stop_sequence") == .end)
         #expect(AnthropicModel.stopReason(from: "max_tokens") == .maxTokens)
-        #expect(AnthropicModel.stopReason(from: "tool_use") == .other)
+        #expect(AnthropicModel.stopReason(from: "tool_use") == .toolUse)
         #expect(AnthropicModel.stopReason(from: nil) == .other)
     }
 
@@ -63,6 +63,18 @@ struct AnthropicModelTests {
         let marked = wire.map { $0.content[0].cacheControl != nil }
         #expect(marked == [false, false, true, false, true])
         #expect(AnthropicModel.systemBlocks("S", promptCache: true)[0].cacheControl != nil)
+    }
+
+    @Test("多塊內容時，斷點標在最後一塊")
+    func marksLastBlock() {
+        let message = Message(
+            role: .user,
+            content: [
+                .toolResult(ToolResult(callID: "a", content: "1")),
+                .toolResult(ToolResult(callID: "b", content: "2")),
+            ])
+        let wire = AnthropicModel.messages([message], promptCache: true)
+        #expect(wire[0].content.map { $0.cacheControl != nil } == [false, true])
     }
 
     @Test("關掉快取時不會有任何斷點")
@@ -87,6 +99,67 @@ struct AnthropicModelTests {
         } catch let error as ModelError {
             #expect(error.message.contains("上下文上限"))
         }
+    }
+
+    @Test("工具呼叫和結果翻成 API 的 block 格式")
+    func translatesToolBlocks() {
+        let call = AnthropicModel.block(
+            .toolCall(ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"])))
+        #expect(call.type == "tool_use")
+        #expect(call.id == "c1")
+        #expect(call.name == "read_file")
+        #expect(call.input?["path"]?.stringValue == "a.txt")
+
+        let result = AnthropicModel.block(
+            .toolResult(ToolResult(callID: "c1", content: "壞了", isError: true)))
+        #expect(result.type == "tool_result")
+        #expect(result.toolUseID == "c1")
+        #expect(result.content == "壞了")
+        #expect(result.isError == true)
+    }
+
+    @Test("回應裡的 tool_use 翻成 ToolCall")
+    func parsesToolUse() async throws {
+        let body = """
+            {"content":[{"type":"text","text":"我查一下"},
+            {"type":"tool_use","id":"c1","name":"read_file","input":{"path":"a.txt"}}],
+            "stop_reason":"tool_use"}
+            """
+        let model = makeModel(FakeTransport(json: body))
+        let response = try await model.complete(ModelRequest(system: "S", messages: [.user("嗨")]))
+        #expect(response.text == "我查一下")
+        #expect(response.stopReason == .toolUse)
+        #expect(
+            response.toolCalls == [ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"])])
+    }
+
+    @Test("欄位不齊或不認得的 block 會略過，不讓整則回應壞掉")
+    func skipsBadBlocks() {
+        #expect(AnthropicModel.contentBlock(from: .text("")) == nil)
+        #expect(
+            AnthropicModel.contentBlock(from: AnthropicContentBlock(type: "tool_use", id: "c1")) == nil)
+        #expect(AnthropicModel.contentBlock(from: AnthropicContentBlock(type: "thinking")) == nil)
+    }
+
+    @Test("工具定義會送進請求，沒工具時整個欄位不送")
+    func sendsTools() async throws {
+        let spec = ToolSpec(
+            name: "read_file", description: "讀檔", inputSchema: ToolSpec.objectSchema(["path": "路徑"]))
+        let wire = AnthropicModel.tool(spec)
+        #expect(wire.name == "read_file")
+        #expect(wire.inputSchema["properties"]?["path"] != nil)
+
+        let transport = FakeTransport(json: successBody)
+        _ = try await makeModel(transport).complete(
+            ModelRequest(system: "S", messages: [.user("嗨")], tools: [spec]))
+        let sent = try await transport.requestBody(0)
+        let tool = sent["tools"]?.arrayValue?.first
+        #expect(tool?["name"]?.stringValue == "read_file")
+        #expect(tool?["input_schema"]?["type"]?.stringValue == "object")
+
+        let bare = FakeTransport(json: successBody)
+        _ = try await makeModel(bare).complete(ModelRequest(system: "S", messages: [.user("嗨")]))
+        #expect(try await bare.requestBody(0)["tools"] == nil)
     }
 }
 

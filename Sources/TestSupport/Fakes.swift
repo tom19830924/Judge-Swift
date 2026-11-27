@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 import JudgeKit
 
 /// 測試用的假通訊軟體：記下送出的訊息，可以餵入預先排好的來訊。
@@ -33,6 +34,16 @@ public actor FakeModel: ModelClient {
         case text(String)
         case response(ModelResponse)
         case failure(any Error)
+
+        /// 要求呼叫一個工具
+        public static func toolCall(
+            id: String = "call-1", _ name: String, _ input: [String: JSONValue] = [:],
+        ) -> Reply {
+            .response(
+                ModelResponse(
+                    content: [.toolCall(ToolCall(id: id, name: name, input: input))],
+                    stopReason: .toolUse, rawStopReason: "tool_use"))
+        }
     }
 
     public nonisolated let model: String
@@ -56,6 +67,38 @@ public actor FakeModel: ModelClient {
         switch replies.removeFirst() {
         case .text(let text): return ModelResponse(text: text, stopReason: .end)
         case .response(let response): return response
+        case .failure(let error): throw error
+        }
+    }
+}
+
+/// 測試用的假工具：回傳排好的結果，並記下每次收到的參數。
+public actor FakeTool: Tool {
+    public enum Outcome: Sendable {
+        case output(String)
+        case failure(any Error)
+    }
+
+    public nonisolated let spec: ToolSpec
+    private var outcomes: [Outcome]
+    public private(set) var calls: [[String: JSONValue]] = []
+
+    public init(name: String = "fake_tool", outcomes: [Outcome]) {
+        self.spec = ToolSpec(
+            name: name, description: "測試用的工具",
+            inputSchema: ToolSpec.objectSchema(["value": "任意值"]))
+        self.outcomes = outcomes
+    }
+
+    public init(name: String = "fake_tool", output: String = "做好了") {
+        self.init(name: name, outcomes: [.output(output)])
+    }
+
+    public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
+        calls.append(input)
+        guard !outcomes.isEmpty else { return "做好了" }
+        switch outcomes.removeFirst() {
+        case .output(let text): return text
         case .failure(let error): throw error
         }
     }

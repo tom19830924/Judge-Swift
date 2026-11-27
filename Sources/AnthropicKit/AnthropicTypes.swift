@@ -1,17 +1,47 @@
 import Foundation
+import Foundry
 
 // Anthropic Messages API 的資料型別。欄位名稱照 API 的線路格式。
 
-/// 訊息裡的一塊內容。目前只有文字，之後支援工具時會多幾種。
+/// 訊息裡的一塊內容：text、tool_use（模型要呼叫工具）、tool_result（執行結果）。
+/// 三種共用一個結構，用不到的欄位留 nil，編碼時就不會出現。
 public struct AnthropicContentBlock: Codable, Sendable, Hashable {
     public var type: String
     public var text: String?
+    /// tool_use：這次呼叫的 id，tool_result 要用同一個 id 配回去
+    public var id: String?
+    /// tool_use：工具名稱
+    public var name: String?
+    /// tool_use：工具參數
+    public var input: JSONValue?
+    /// tool_result：對應的 tool_use id
+    public var toolUseID: String?
+    /// tool_result：執行結果的文字
+    public var content: String?
+    /// tool_result：這次執行是不是失敗了
+    public var isError: Bool?
     /// 標了就是快取斷點，到這裡為止的內容會被快取
     public var cacheControl: AnthropicCacheControl?
 
-    public init(type: String = "text", text: String? = nil, cacheControl: AnthropicCacheControl? = nil) {
+    public init(
+        type: String = "text",
+        text: String? = nil,
+        id: String? = nil,
+        name: String? = nil,
+        input: JSONValue? = nil,
+        toolUseID: String? = nil,
+        content: String? = nil,
+        isError: Bool? = nil,
+        cacheControl: AnthropicCacheControl? = nil,
+    ) {
         self.type = type
         self.text = text
+        self.id = id
+        self.name = name
+        self.input = input
+        self.toolUseID = toolUseID
+        self.content = content
+        self.isError = isError
         self.cacheControl = cacheControl
     }
 
@@ -19,10 +49,52 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         AnthropicContentBlock(type: "text", text: text, cacheControl: cacheControl)
     }
 
+    public static func toolUse(
+        id: String, name: String, input: JSONValue, cacheControl: AnthropicCacheControl? = nil,
+    ) -> Self {
+        AnthropicContentBlock(
+            type: "tool_use", id: id, name: name, input: input, cacheControl: cacheControl)
+    }
+
+    public static func toolResult(
+        toolUseID: String, content: String, isError: Bool = false,
+        cacheControl: AnthropicCacheControl? = nil,
+    ) -> Self {
+        AnthropicContentBlock(
+            type: "tool_result", toolUseID: toolUseID, content: content, isError: isError,
+            cacheControl: cacheControl)
+    }
+
     enum CodingKeys: String, CodingKey {
         case type
         case text
+        case id
+        case name
+        case input
+        case toolUseID = "tool_use_id"
+        case content
+        case isError = "is_error"
         case cacheControl = "cache_control"
+    }
+}
+
+/// 給模型用的工具描述
+public struct AnthropicTool: Codable, Sendable, Hashable {
+    public var name: String
+    public var description: String
+    /// JSON Schema
+    public var inputSchema: JSONValue
+
+    public init(name: String, description: String, inputSchema: JSONValue) {
+        self.name = name
+        self.description = description
+        self.inputSchema = inputSchema
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case description
+        case inputSchema = "input_schema"
     }
 }
 
@@ -66,14 +138,18 @@ public struct AnthropicRequest: Encodable, Sendable {
     /// system prompt 也可以分塊，才能標快取斷點
     public var system: [AnthropicContentBlock]
     public var messages: [AnthropicMessage]
+    /// 沒有工具時整個欄位不送：有些相容閘道不接受空陣列
+    public var tools: [AnthropicTool]?
 
     public init(
         model: String, maxTokens: Int, system: [AnthropicContentBlock], messages: [AnthropicMessage],
+        tools: [AnthropicTool]? = nil,
     ) {
         self.model = model
         self.maxTokens = maxTokens
         self.system = system
         self.messages = messages
+        self.tools = tools
     }
 
     enum CodingKeys: String, CodingKey {
@@ -81,6 +157,7 @@ public struct AnthropicRequest: Encodable, Sendable {
         case maxTokens = "max_tokens"
         case system
         case messages
+        case tools
     }
 }
 

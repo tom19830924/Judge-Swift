@@ -144,3 +144,152 @@ struct AgentTests {
         #expect(await channel.sentTexts == ["一", "二", "三"])
     }
 }
+
+@Suite("Agent 的工具迴圈")
+struct AgentToolLoopTests {
+    func makeAgent(
+        model: FakeModel, channel: FakeChannel, tools: [any Tool], maxSteps: Int = 30,
+    ) -> Agent {
+        Agent(model: model, channel: channel, tools: tools, maxSteps: maxSteps, logger: .silent) {
+            "系統提示"
+        }
+    }
+
+    func send(_ agent: Agent, _ text: String) async {
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
+        await agent.drain()
+    }
+
+    @Test("工具清單會送給模型")
+    func passesToolSpecs() async throws {
+        let model = FakeModel(reply: "好")
+        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [FakeTool()])
+        await send(agent, "A")
+        #expect(await model.requests[0].tools.map(\.name) == ["fake_tool"])
+    }
+
+    @Test("模型要求用工具時會執行，結果回給模型再繼續")
+    func runsToolAndContinues() async throws {
+        let tool = FakeTool(outcomes: [.output("工具輸出")])
+        let model = FakeModel(replies: [.toolCall("fake_tool", ["value": "x"]), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        await send(agent, "A")
+
+        #expect(await tool.calls == [["value": "x"]])
+        // 中間過程不送給用戶，只送最後的回覆
+        #expect(await channel.sentTexts == ["做完了"])
+        #expect(
+            await model.requests[1].messages == [
+                .user("A"),
+                Message(
+                    role: .assistant,
+                    content: [.toolCall(ToolCall(id: "call-1", name: "fake_tool", input: ["value": "x"]))]),
+                .toolResults([ToolResult(callID: "call-1", content: "工具輸出")]),
+            ])
+    }
+
+    @Test("同一輪的多個工具呼叫都會執行，結果順序一致")
+    func runsMultipleCalls() async throws {
+        let first = FakeTool(name: "one", output: "1")
+        let second = FakeTool(name: "two", output: "2")
+        let model = FakeModel(replies: [
+            .response(
+                ModelResponse(
+                    content: [
+                        .toolCall(ToolCall(id: "a", name: "one")),
+                        .toolCall(ToolCall(id: "b", name: "two")),
+                    ], stopReason: .toolUse)),
+            .text("好"),
+        ])
+        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [first, second])
+        await send(agent, "A")
+
+        #expect(
+            await model.requests[1].messages.last
+                == .toolResults([
+                    ToolResult(callID: "a", content: "1"), ToolResult(callID: "b", content: "2"),
+                ]))
+    }
+
+    @Test("工具失敗時把錯誤回給模型，不中斷這一輪")
+    func reportsToolFailure() async throws {
+        let tool = FakeTool(outcomes: [.failure(ToolError.failed("檔案不見了"))])
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("換個方式")])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        await send(agent, "A")
+
+        #expect(
+            await model.requests[1].messages.last
+                == .toolResults([ToolResult(callID: "call-1", content: "檔案不見了", isError: true)]))
+        #expect(await channel.sentTexts == ["換個方式"])
+    }
+
+    @Test("模型叫了不存在的工具，告訴它沒有這個工具")
+    func reportsUnknownTool() async throws {
+        let model = FakeModel(replies: [.toolCall("nope"), .text("好")])
+        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [FakeTool()])
+        await send(agent, "A")
+
+        #expect(
+            await model.requests[1].messages.last
+                == .toolResults([ToolResult(callID: "call-1", content: "沒有這個工具：nope", isError: true)]))
+    }
+
+    @Test("工具沒有輸出時回一句說明，不送空的結果")
+    func notesEmptyToolOutput() async throws {
+        let tool = FakeTool(outcomes: [.output("")])
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("好")])
+        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [tool])
+        await send(agent, "A")
+
+        #expect(
+            await model.requests[1].messages.last
+                == .toolResults([ToolResult(callID: "call-1", content: "（沒有輸出）")]))
+    }
+
+    @Test("一直要用工具會停在步數上限，並告訴用戶")
+    func stopsAtMaxSteps() async throws {
+        let tool = FakeTool(outcomes: Array(repeating: .output("還在做"), count: 10))
+        let model = FakeModel(replies: Array(repeating: .toolCall("fake_tool"), count: 10))
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, tools: [tool], maxSteps: 3)
+        await send(agent, "A")
+
+        #expect(await model.requests.count == 3)
+        #expect(await channel.sentTexts[0].contains("步數上限（3）"))
+    }
+
+    @Test("工具跑到一半模型出錯，整輪不留進歷史")
+    func discardsHistoryOnFailure() async throws {
+        let tool = FakeTool(outcomes: [.output("做好了")])
+        let model = FakeModel(replies: [
+            .toolCall("fake_tool"), .failure(RuntimeError.message("炸了")), .text("好"),
+        ])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        await send(agent, "A")
+        #expect(await channel.sentTexts[0].contains("炸了"))
+
+        // 半截的工具呼叫沒有結果，下次會被 API 拒絕，所以整輪都不能留
+        await send(agent, "B")
+        #expect(await model.requests[2].messages == [.user("B")])
+    }
+
+    @Test("工具結果不能當歷史的開頭")
+    func trimKeepsValidStart() async throws {
+        let agent = Agent(
+            model: FakeModel(replies: []), channel: FakeChannel(), maxHistory: 3, logger: .silent,
+        ) { "系統提示" }
+        let history: [Message] = [
+            .user("A"),
+            Message(role: .assistant, content: [.toolCall(ToolCall(id: "x", name: "t"))]),
+            .toolResults([ToolResult(callID: "x", content: "ok")]),
+            .assistant("好"),
+            .user("B"),
+        ]
+        // 留最後 3 則會從工具結果開頭，再往後丟到遇見用戶自己打的訊息為止
+        #expect(await agent.trimmed(history) == [.user("B")])
+    }
+}
