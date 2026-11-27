@@ -1,5 +1,5 @@
 import Foundation
-import JudgeCore
+import Foundry
 
 public enum HTTPError: DescribedError, Sendable {
     /// 伺服器有回應，但狀態碼不是 2xx

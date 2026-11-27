@@ -1,6 +1,6 @@
 import Testing
 
-@testable import JudgeCore
+@testable import Foundry
 
 @Suite("文字處理")
 struct TextTests {

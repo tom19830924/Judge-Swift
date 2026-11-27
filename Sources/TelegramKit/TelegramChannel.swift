@@ -1,6 +1,7 @@
 import Foundation
+import Foundry
 import JudgeCore
-import JudgeNet
+import HTTPKit
 
 /// Telegram 通訊軟體。用長輪詢（getUpdates）收訊息，不需要公開網址。
 public struct TelegramChannel: Channel {

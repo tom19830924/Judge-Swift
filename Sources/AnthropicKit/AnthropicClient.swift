@@ -1,6 +1,6 @@
 import Foundation
 import JudgeCore
-import JudgeNet
+import HTTPKit
 
 /// Anthropic Messages API 格式的用戶端。凡是相容這個格式的服務商（含 mixroute 這類閘道）都能共用。
 public struct AnthropicClient: ModelClient {

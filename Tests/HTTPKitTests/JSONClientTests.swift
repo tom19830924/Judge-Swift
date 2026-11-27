@@ -2,7 +2,7 @@ import Foundation
 import JudgeTestSupport
 import Testing
 
-@testable import JudgeNet
+@testable import HTTPKit
 
 @Suite("JSONClient")
 struct JSONClientTests {

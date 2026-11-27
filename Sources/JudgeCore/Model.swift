@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 
 /// 一則對話訊息。第一版只有純文字，之後要支援工具呼叫時再擴充成多個 block。
 public struct Message: Sendable, Hashable, Codable {

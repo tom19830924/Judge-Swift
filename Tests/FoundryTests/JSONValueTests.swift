@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import JudgeCore
+@testable import Foundry
 
 @Suite("JSONValue")
 struct JSONValueTests {

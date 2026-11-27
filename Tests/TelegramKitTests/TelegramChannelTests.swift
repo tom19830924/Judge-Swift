@@ -1,6 +1,6 @@
 import Foundation
 import JudgeCore
-import JudgeNet
+import HTTPKit
 import JudgeTestSupport
 import Testing
 

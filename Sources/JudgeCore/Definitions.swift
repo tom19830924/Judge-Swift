@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 
 /// 一項設定。secret 的值放代理人資料夾的 .env（key 就是環境變數名稱），其餘放 config.json。
 /// setup 問用戶的時候也是照這份定義跑。

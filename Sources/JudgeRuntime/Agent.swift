@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 import JudgeCore
 
 /// 對話迴圈：收到訊息 → 加進這個聊天室的歷史 → 問模型 → 回覆。
@@ -82,7 +83,7 @@ public actor Agent {
         do {
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history))
-            if let usage = response.usage { logger.log(chat: chatId, usageText(usage)) }
+            if let usage = response.usage { logger.log(tag: chatId, usageText(usage)) }
 
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if reply.isEmpty {

@@ -1,6 +1,6 @@
 import Foundation
 import JudgeCore
-import JudgeNet
+import HTTPKit
 
 /// 用 Anthropic Messages API 的服務商。
 /// 自己宣告需要哪些設定和怎麼建立用戶端，組裝的程式不用認識 Anthropic。

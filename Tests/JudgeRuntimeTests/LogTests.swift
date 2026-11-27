@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 import JudgeCore
 import JudgeTestSupport
 import Testing

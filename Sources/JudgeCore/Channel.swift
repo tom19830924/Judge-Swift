@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 
 /// 用戶傳來的一則訊息
 public struct IncomingMessage: Sendable, Hashable {

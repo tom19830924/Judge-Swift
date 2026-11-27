@@ -1,4 +1,5 @@
 import Foundation
+import Foundry
 import JudgeCore
 
 /// 代理人資料夾的設定檔（config.json）。

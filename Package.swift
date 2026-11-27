@@ -10,14 +10,19 @@ let package = Package(
     name: "Judge",
     platforms: [.macOS(.v15)],
     targets: [
-        // 與服務商、通訊軟體無關的共用型別
-        .target(name: "JudgeCore", swiftSettings: shared),
-        // HTTP 傳輸層，不認識 Judge 的概念（只用 Core 的錯誤協定）
-        .target(name: "JudgeNet", dependencies: ["JudgeCore"], swiftSettings: shared),
+        // ---- 通用元件：跟 Judge 無關，換個專案也能直接用 ----
+        // 基礎材料：錯誤描述、log、文字處理、任意 JSON
+        .target(name: "Foundry", swiftSettings: shared),
+        // HTTP：請求、重試、JSON 編解碼
+        .target(name: "HTTPKit", dependencies: ["Foundry"], swiftSettings: shared),
+
+        // ---- Judge 的領域 ----
+        // 與服務商、通訊軟體無關的共用型別和協定
+        .target(name: "JudgeCore", dependencies: ["Foundry"], swiftSettings: shared),
         // Telegram 通訊軟體
-        .target(name: "TelegramKit", dependencies: ["JudgeCore", "JudgeNet"], swiftSettings: shared),
+        .target(name: "TelegramKit", dependencies: ["JudgeCore", "HTTPKit"], swiftSettings: shared),
         // Anthropic Messages API 格式的模型服務商
-        .target(name: "AnthropicKit", dependencies: ["JudgeCore", "JudgeNet"], swiftSettings: shared),
+        .target(name: "AnthropicKit", dependencies: ["JudgeCore", "HTTPKit"], swiftSettings: shared),
         // 設定、組裝、對話迴圈（放 library 才測得到）
         .target(
             name: "JudgeRuntime",
@@ -26,11 +31,14 @@ let package = Package(
         ),
         // 進入點，只負責呼叫 JudgeRuntime
         .executableTarget(name: "Judge", dependencies: ["JudgeRuntime"], swiftSettings: shared),
-        // 測試用的假物件（假的 HTTP 傳輸、假的通訊軟體和模型）
-        .target(name: "JudgeTestSupport", dependencies: ["JudgeCore", "JudgeNet"], swiftSettings: shared),
 
+        // ---- 測試 ----
+        // 測試用的假物件（假的 HTTP 傳輸、假的通訊軟體和模型）
+        .target(name: "JudgeTestSupport", dependencies: ["JudgeCore", "HTTPKit"], swiftSettings: shared),
+
+        .testTarget(name: "FoundryTests", dependencies: ["Foundry"], swiftSettings: shared),
+        .testTarget(name: "HTTPKitTests", dependencies: ["HTTPKit", "JudgeTestSupport"], swiftSettings: shared),
         .testTarget(name: "JudgeCoreTests", dependencies: ["JudgeCore"], swiftSettings: shared),
-        .testTarget(name: "JudgeNetTests", dependencies: ["JudgeNet", "JudgeTestSupport"], swiftSettings: shared),
         .testTarget(
             name: "TelegramKitTests", dependencies: ["TelegramKit", "JudgeTestSupport"], swiftSettings: shared),
         .testTarget(
