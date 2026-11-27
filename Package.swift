@@ -12,7 +12,7 @@ let package = Package(
     // products 是這個 package 對外提供的東西：executable 是可以執行的指令，
     // library 是別的 package 可以 import 的模組。沒列進來的 target 只有內部用得到。
     products: [
-        .executable(name: "judge", targets: ["judge"]),
+        .executable(name: "judge", targets: ["JudgeCLI"]),
         .library(name: "JudgeKit", targets: ["JudgeKit"]),
         // 通用元件單獨提供，換個專案也能只拿這兩個
         .library(name: "Foundry", targets: ["Foundry"]),
@@ -39,7 +39,7 @@ let package = Package(
             swiftSettings: shared,
         ),
         // 進入點，只負責呼叫 JudgeKit。邏輯放 library 才測得到，所以這裡只有幾行。
-        .executableTarget(name: "judge", dependencies: ["JudgeKit"], swiftSettings: shared),
+        .executableTarget(name: "JudgeCLI", dependencies: ["JudgeKit"], swiftSettings: shared),
 
         // ---- 測試 ----
         // 測試用的假物件（假的 HTTP 傳輸、假的通訊軟體和模型）
