@@ -355,6 +355,30 @@ struct AgentToolLoopTests {
         #expect(await channel.sentButtonLabels == [["是", "否"]])
     }
 
+    @Test("模型這一步講的話會併進問題裡，按鈕跟在完整說明的結尾")
+    func askCarriesModelPreamble() async throws {
+        let tool = FakeTool(endsTurn: true)
+        let model = FakeModel(replies: [
+            .response(
+                ModelResponse(
+                    content: [
+                        .text("我看完三份資料了，現況有三個缺口。"),
+                        .toolCall(ToolCall(id: "call-1", name: "fake_tool")),
+                    ],
+                    stopReason: .toolUse, rawStopReason: "tool_use"))
+        ])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+        await send(agent, "A")
+
+        let context = try #require(await tool.contexts.first)
+        try await context.ask("你想怎麼走？", ["先寫路線圖", "先討論細節"])
+
+        // 說明和問題是同一則訊息，不是兩則
+        #expect(await channel.sentTexts == ["我看完三份資料了，現況有三個缺口。\n\n你想怎麼走？"])
+        #expect(await channel.sentButtonLabels == [["先寫路線圖", "先討論細節"]])
+    }
+
 }
 
 @Suite("Agent 的對話管理")

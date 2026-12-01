@@ -183,7 +183,7 @@ public actor Agent {
             var results: [ToolResult] = []
             var endsTurn = false
             for call in calls {
-                results.append(await runTool(call, chatID: chatID, log: log))
+                results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
             try await append(.toolResults(results), chatID: chatID)
@@ -198,7 +198,10 @@ public actor Agent {
     }
 
     /// 執行一個工具。失敗不中斷整輪：把錯誤訊息回給模型，讓它換個做法。
-    func runTool(_ call: ToolCall, chatID: String, log: TurnLog) async -> ToolResult {
+    /// preamble 是模型這一步講的話，工具要問用戶時會併在問題前面當前因後果。
+    func runTool(
+        _ call: ToolCall, chatID: String, preamble: String, log: TurnLog
+    ) async -> ToolResult {
         guard let tool = tools[call.name] else {
             log.tool(name: call.name, summary: nil)
             return ToolResult(
@@ -206,7 +209,8 @@ public actor Agent {
         }
         log.tool(name: call.name, summary: tool.summary(input: call.input))
         do {
-            let output = try await tool.run(input: call.input, context: context(chatID: chatID))
+            let output = try await tool.run(
+                input: call.input, context: context(chatID: chatID, preamble: preamble))
             return ToolResult(callID: call.id, content: output.isEmpty ? "（沒有輸出）" : output)
         } catch {
             return ToolResult(callID: call.id, content: error.readableMessage, isError: true)
@@ -214,10 +218,14 @@ public actor Agent {
     }
 
     /// 工具跑起來的環境。問用戶的能力從這裡給出去，工具本身不用認識通訊軟體。
-    nonisolated func context(chatID: String) -> ToolContext {
+    ///
+    /// 問題和 preamble 併成同一則訊息送出：模型習慣把分析寫在文字裡、只把問句放進工具參數，
+    /// 分開送用戶會先看到一句沒頭沒尾的問題。併在一起按鈕才會跟在完整說明的結尾。
+    nonisolated func context(chatID: String, preamble: String = "") -> ToolContext {
         let channel = channel
         return ToolContext(chatID: chatID, logger: logger) { text, options in
-            try await channel.send(chatID: chatID, text: text, buttons: options.map(ChoiceButton.init))
+            let full = preamble.isEmpty ? text : "\(preamble)\n\n\(text)"
+            try await channel.send(chatID: chatID, text: full, buttons: options.map(ChoiceButton.init))
         }
     }
 
