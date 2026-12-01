@@ -20,3 +20,7 @@ judge.config.json
 .vscode/
 # 本機代理人工具的狀態，含機密
 .agentmux/
+
+# 截圖：討論時丟進工作目錄的，不是專案的一部分
+/截圖*.png
+/Screenshot*.png
