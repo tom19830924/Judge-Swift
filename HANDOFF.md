@@ -2,7 +2,7 @@
 
 給下一個接手的代理人／人類看的現況筆記。開發規範看 AGENT.md，專案說明看 README.md。
 
-更新時間：2026-12-01，對應 commit `ab74027`（更新 README 和 HANDOFF）。
+更新時間：2026-12-01，對應 commit `5d02956`（.gitignore 排除 Xcode 本機狀態和 agentmux）。
 
 ## 現在到哪了
 
@@ -19,40 +19,113 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 - 指令：`/new`、`/resume`（按鈕或編號）、`/status`。
 - 工具：讀檔、寫檔、改檔、跑指令、ask（Telegram inline 按鈕）。
 - log 以一輪推論為單位，含時間、步數、token 用量、工具名稱與摘要。
-- 測試 258 個全綠，lint 乾淨。
+- 測試 244 個全綠，lint 乾淨。
 
 ## 最後一步做了什麼
 
-把記憶體裡的歷史換成 SQLite 的 session，分四個 commit：
+`49f7bc7` ask 的問題併上模型這一步講的話。
 
-1. `6062e00` 按鈕拆成 `ChoiceButton`（label / payload）：清單類選項要顯示完整標題，
-   但 Telegram 的 callback_data 只有 64 bytes，所以按下去送出的是 `/resume 2`。
-2. `6e84383` `SQLiteKit`：用系統內建的 libsqlite3，不裝套件。包成 actor 序列化存取。
-   連線指標放在獨立的 `Connection` class，因為 actor 的 deinit 不能碰隔離狀態。
-   `transaction` 收的是敘述陣列而不是閉包，避免呼叫端的程式跨進 actor 讓交易涵蓋到別人的敘述。
-3. `f95723a` `SessionStore`：sessions + messages 兩張表。`repaired(_:)` 會合併連續的用戶訊息、
-   補上缺結果的工具呼叫（「（執行中斷，沒有結果）」）。
-4. `023114a` `Agent` 接上 store，加 `/new`、`/resume`、`restoreAll()`。
+原本只有「這一步沒有工具呼叫」時才把模型的文字送給用戶，但模型習慣
+把分析寫在文字裡、只把問句放進工具參數，所以 ask 之前的說明整段被當成
+中間過程丟掉，用戶只收到一句沒頭沒尾的問題加按鈕。改成把那段文字當
+`preamble` 透過 `ToolContext` 傳進工具，問用戶時併成同一則訊息。
+
+在那之前是把記憶體裡的歷史換成 SQLite 的 session（`6062e00`～`023114a`），細節：
+
+- `SQLiteKit` 用系統內建的 libsqlite3，不裝套件，包成 actor 序列化存取。
+  連線指標放在獨立的 `Connection` class，因為 actor 的 deinit 不能碰隔離狀態。
+  `transaction` 收敘述陣列而不是閉包，避免呼叫端的程式跨進 actor 讓交易涵蓋到別人的敘述。
+- `SessionStore.repaired(_:)` 會合併連續的用戶訊息、補上缺結果的工具呼叫。
+- 按鈕拆成 `ChoiceButton`（label / payload）：callback_data 只有 64 bytes，
+  所以清單類按鈕顯示完整標題、按下去送出的是 `/resume 2`。
 
 需要留意的點：
 
-- 「100 則就丟最舊」拿掉了，現在完全不裁切。上下文會一直長，爆了會收到 `contextTooLong`。
-  這是刻意的，用戶說之後再處理。
-- 一輪出錯時不再丟棄整輪，改成呼叫 `repairHistory` 把半截的工具呼叫補成「中斷」。
+- 「100 則就丟最舊」拿掉了，現在完全不裁切（見路線圖第 2 階段）。
+- 一輪出錯時不丟棄整輪，改用 `repairHistory` 把半截的工具呼叫補成「中斷」。
 - 連續的用戶訊息在記憶體裡合併成一則，資料庫分開存，讀回來時再合併。
 
-## 已知的缺口（還沒做，不是 bug）
+## 路線圖
 
-照重要性排：
+這份清單是拿 Swift 版跟 TS 版（`~/workspace/Judge`）逐項對照出來的，
+之前的版本漏了七項。階段由上往下做，同階段內的項目可以分開 commit。
+**動手前先問用戶**（AGENT.md 的硬規則）。
 
-1. 上下文沒有任何控制：不以 token 計、不壓縮、不警告快滿。
-   建議先做「按 token 計 + 舊工具結果降級」，再考慮摘要。TS 版見 `~/workspace/Judge/src/context.ts`。
-2. 推論期間沒有進度回報，只有「正在輸入中」。一輪跑十幾步時用戶會以為當機（實測等了 4 分鐘）。
-3. 沒有串流回應，首字要等整個回應產生完。
-4. 沒有記憶（TS 版的 `MEMORY.md` + memory 工具，見 `src/memory.ts`）。
-5. 寫檔、跑指令沒有核准機制，目前全部直接執行。
-6. 沒有 `/model` 換模型、沒有 `/rename`、沒有 `/stop`、沒有互動式 setup。
-7. session 沒有凍結 system prompt 和工具清單（TS 版有，見 `store.ts` 的 prompts 表）。
+### 第 1 階段：小而立即有感
+
+| 項目 | 說明 | TS 版參考 |
+| --- | --- | --- |
+| system prompt 補段落 | 目前只有「身分」和「回覆」兩段，少了「## 工具」（講工作目錄在哪、指令沒有 stdin、要用 ask 給按鈕）和「## 關於 IDENTITY.md」（講用戶要改人格時該改哪個檔）。代理人現在不知道自己的工作目錄和 IDENTITY.md 路徑。 | `src/prompt.ts` |
+| pid 鎖 | 同一個代理人跑兩個會搶同一個 bot token，Telegram 回 409，而且兩個程式寫同一份 DB。`AgentPaths` 已經有 `pid` 的位置概念，缺實作。 | `src/profile.ts` 的 `acquireLock` |
+| 指令選單註冊 | 讓 Telegram 的「/」選單列出可用指令，不用背。需要 `Channel` 加一個可選的 `setCommands`。 | `src/agent.ts` 的 `COMMANDS` |
+
+### 第 2 階段：上下文安全
+
+現在完全沒有 token 控制：不計量、不警告，爆了只會收到一行原始錯誤，而且只能 `/new`。
+長對話必定會撞到，優先度最高。
+
+| 項目 | 說明 | TS 版參考 |
+| --- | --- | --- |
+| 上限推斷 | 設定檔的 `contextWindow` → 模型名稱對照表 → 預設 200k。 | `src/context.ts` 的 `resolveContextWindow` |
+| 用量警告 | 超過 80% 提醒開新的一段，一段只提醒一次。`SessionInfo.lastInputTokens` 已經在存了，資料是現成的。 | `src/agent.ts` 的 `warnIfNearlyFull` |
+| 爆掉時講清楚 | 辨識 context too long 的錯誤，從訊息反推實際上限，告訴用戶怎麼改設定，而不是丟原文。 | `src/context.ts` 的 `ContextTooLongError` |
+| `/resume` 擋下裝不下的 | 切回太大的舊對話會每則訊息都失敗，不如直接拒絕。 | `src/agent.ts` 的 `resume` |
+
+做完這階段才適合考慮壓縮或摘要，不要一開始就做。
+
+### 第 3 階段：互動體感
+
+一輪跑十幾步時用戶只看得到「正在輸入中」，實測等過 4 分鐘像當機。
+
+| 項目 | 說明 | TS 版參考 |
+| --- | --- | --- |
+| `/stop` | 中止目前這輪（推論 + 正在跑的指令），丟掉排隊中的訊息。不排隊，要馬上處理，否則得等這輪做完。中止後在上下文留一則系統備註，否則模型下一輪會接著做。 | `src/agent.ts` 的 `stop`、`STOPPED_NOTE` |
+| 新訊息中止重推 | 模型還在想時收到新訊息就中止它，合併後重新推論，只回一次。現在得排隊等完。 | `src/agent.ts` 的 `think` |
+| 訊息批次合併 | 連打三則訊息應該一起回，不是回三次。 | `src/agent.ts` 的 `waiting` |
+| heartbeat | 每分鐘一則「⏳ 處理中 — N 分鐘」，只說還活著，不說在做什麼。 | `src/agent.ts` 的 `startHeartbeat` |
+
+這階段需要 `Tool.run` 能被取消。Swift 的 Task cancellation 天生支援，
+但 `RunCommandTool` 要確認子程序真的會被殺掉。
+
+### 第 4 階段：記憶
+
+跨對話的長期記憶，整塊還沒有。TS 版是 `MEMORY.md`（一行一條、帶分類標籤）
+加一個 `memory` 工具（add / replace / remove），寫入可選要不要先請用戶核准。
+
+| 項目 | 說明 | TS 版參考 |
+| --- | --- | --- |
+| 核准機制 | `ToolContext` 現在只有 `ask`，要加 `requestApproval`。寫檔、跑指令之後也會用到，所以先做這個。 | `src/agent.ts` 的 `requestApproval` |
+| `MEMORY.md` 讀寫 | 解析、套用變動、字數上限、先寫暫存檔再改名。純邏輯，好測。 | `src/memory.ts` |
+| memory 工具 | 工具的 description 很長，是刻意的：什麼該記、什麼不該記、怎麼寫，全靠它教模型。 | `src/memory.ts` 的 `createMemoryTool` |
+| system prompt 接上 | 記憶內容放進 prompt 末尾。 | `src/prompt.ts` |
+
+### 第 5 階段：凍結與快取
+
+| 項目 | 說明 | TS 版參考 |
+| --- | --- | --- |
+| 凍結 system prompt | 一段對話固定用同一份 prompt，存進 DB。現在每次推論都重讀 IDENTITY.md，改一次就打斷 prompt cache，整段上下文要重新寫入。有了記憶之後更嚴重（記一條就失效一次）。 | `src/agent.ts` 的 `frozenPrompt` |
+| 凍結工具清單 | 同理。合併策略：還在的照原順序、用目前的定義，移除的拿掉，新增的接最後。 | `src/agent.ts` 的 `mergeTools` |
+| `/reload_prompt` | 凍結之後需要一個手動更新的出口。 | `src/agent.ts` 的 `reloadPrompt` |
+| 快取 TTL auto 分層 | session 從 5m 開始，遇到第一次超過 5 分鐘的暫停就升級成 1h。只對「已經證明會被中斷」的對話付溢價。官方數據約降 40% 快取寫入費用，實作只是請求組裝時多一個判斷。 | `docs/prompt-cache-ttl.md` 第 5 節 |
+
+`docs/prompt-cache-ttl.md` 還有 keep-alive 的研究，結論是複雜度高、要很多保護措施，
+先不做。
+
+### 第 6 階段：模型與設定管理
+
+| 項目 | 說明 | TS 版參考 |
+| --- | --- | --- |
+| `/model` | 列出可用模型、分頁選單、換模型並寫回 config.json。需要 `ModelClient` 加可選的 `listModels`。 | `src/agent.ts` 的 `showModelMenu` |
+| `/rename` | 幫對話命名，不帶參數就請模型取。注意只送文字、不送工具呼叫。 | `src/agent.ts` 的 `rename` |
+| 互動式 setup | `judge setup <名稱>` 問答式建立代理人資料夾。現在只能手寫 config.json 和 .env。 | `src/setup.ts` |
+
+### 沒有排進去的
+
+- **串流回應**：首字要等整個回應產生完。要改 `ModelClient` 協定和 SDK，影響面大，
+  目前沒有強烈需求。
+- **寫檔、跑指令的核准**：目前全部直接執行。等第 4 階段的 `requestApproval` 做好之後
+  才有基礎，但要不要開預設值得再討論（會很吵）。
+- **上下文壓縮／摘要**：等第 2 階段做完、確定光靠警告不夠再說。
 
 ## 開工前
 
