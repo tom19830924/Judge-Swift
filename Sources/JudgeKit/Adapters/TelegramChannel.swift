@@ -56,7 +56,7 @@ public struct TelegramChannel: Channel {
         }
     }
 
-    public func send(chatID: String, text: String, buttons: [String]) async throws {
+    public func send(chatID: String, text: String, buttons: [ChoiceButton]) async throws {
         try await client.sendMessage(
             chatID: chatID, text: text, replyMarkup: Self.markup(for: buttons))
     }
@@ -65,13 +65,13 @@ public struct TelegramChannel: Channel {
         try await client.sendChatAction(chatID: chatID)
     }
 
-    /// 按鈕文字同時當成 callback_data：按下去就等於用戶打了那句話，不用在本地存任何狀態，
-    /// 重啟後舊訊息上的按鈕照樣能用。太長的塞不進 64 bytes 的 callback_data，直接略過。
-    static func markup(for buttons: [String]) -> InlineKeyboardMarkup? {
+    /// 按鈕的 payload 當成 callback_data：按下去就等於用戶打了那句話，不用在本地存任何狀態，
+    /// 重啟後舊訊息上的按鈕照樣能用。payload 塞不進 64 bytes 的 callback_data 時直接略過。
+    static func markup(for buttons: [ChoiceButton]) -> InlineKeyboardMarkup? {
         let usable =
             buttons
-            .filter { $0.utf8.count <= InlineKeyboardButton.maxCallbackDataBytes }
-            .map { InlineKeyboardButton(text: $0, callbackData: $0) }
+            .filter { $0.payload.utf8.count <= InlineKeyboardButton.maxCallbackDataBytes }
+            .map { InlineKeyboardButton(text: $0.label, callbackData: $0.payload) }
         return usable.isEmpty ? nil : InlineKeyboardMarkup(oneButtonPerRow: usable)
     }
 

@@ -179,7 +179,7 @@ public actor Agent {
     nonisolated func context(chatID: String) -> ToolContext {
         let channel = channel
         return ToolContext(chatID: chatID, logger: logger) { text, options in
-            try await channel.send(chatID: chatID, text: text, buttons: options)
+            try await channel.send(chatID: chatID, text: text, buttons: options.map(ChoiceButton.init))
         }
     }
 

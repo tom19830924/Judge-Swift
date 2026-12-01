@@ -82,7 +82,8 @@ struct TelegramChannelTests {
     @Test("帶按鈕送出時，按鈕文字同時當成按下去回傳的資料")
     func sendsButtons() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":1}}"#)
-        try await makeChannel(transport).send(chatID: "100", text: "要開始嗎？", buttons: ["是", "否"])
+        try await makeChannel(transport)
+            .send(chatID: "100", text: "要開始嗎？", buttons: [ChoiceButton("是"), ChoiceButton("否")])
         let keyboard = try await transport.requestBody(0)["reply_markup"]?["inline_keyboard"]
         #expect(
             keyboard
@@ -92,10 +93,19 @@ struct TelegramChannelTests {
                 ]))
     }
 
-    @Test("按鈕文字超過 64 bytes 塞不進回傳資料，略過那一顆")
+    @Test("按鈕顯示的文字和按下去送出的內容可以不一樣")
+    func sendsDistinctLabelAndPayload() throws {
+        let long = String(repeating: "字", count: 30)
+        let markup = try #require(
+            TelegramChannel.markup(for: [ChoiceButton(label: long, payload: "/resume 1")]))
+        #expect(markup.rows[0][0].text == long)
+        #expect(markup.rows[0][0].callbackData == "/resume 1")
+    }
+
+    @Test("送出的內容超過 64 bytes 塞不進回傳資料，略過那一顆")
     func dropsOverlongButtons() throws {
         let long = String(repeating: "字", count: 30)
-        let markup = try #require(TelegramChannel.markup(for: ["好", long]))
+        let markup = try #require(TelegramChannel.markup(for: [ChoiceButton("好"), ChoiceButton(long)]))
         #expect(markup.rows.count == 1)
         #expect(markup.rows[0][0].text == "好")
     }

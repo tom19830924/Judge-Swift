@@ -4,7 +4,7 @@ import JudgeKit
 
 /// 測試用的假通訊軟體：記下送出的訊息，可以餵入預先排好的來訊。
 public actor FakeChannel: Channel {
-    public private(set) var sent: [(chatID: String, text: String, buttons: [String])] = []
+    public private(set) var sent: [(chatID: String, text: String, buttons: [ChoiceButton])] = []
     public private(set) var typingCount = 0
     private var incoming: [IncomingMessage]
 
@@ -17,7 +17,7 @@ public actor FakeChannel: Channel {
         incoming = []
     }
 
-    public func send(chatID: String, text: String, buttons: [String]) async throws {
+    public func send(chatID: String, text: String, buttons: [ChoiceButton]) async throws {
         sent.append((chatID, text, buttons))
     }
 
@@ -27,7 +27,9 @@ public actor FakeChannel: Channel {
 
     public var sentTexts: [String] { sent.map(\.text) }
     /// 每一則送出的訊息帶了哪些按鈕
-    public var sentButtons: [[String]] { sent.map(\.buttons) }
+    public var sentButtons: [[ChoiceButton]] { sent.map(\.buttons) }
+    /// 每一則送出的訊息，按鈕上顯示的文字
+    public var sentButtonLabels: [[String]] { sent.map { $0.buttons.map(\.label) } }
 }
 
 /// 測試用的假模型：按照排好的結果依序回答，並記下收到的請求。

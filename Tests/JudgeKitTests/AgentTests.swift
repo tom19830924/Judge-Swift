@@ -318,7 +318,7 @@ struct AgentToolLoopTests {
         let context = try #require(await tool.contexts.first)
         try await context.ask("要開始嗎？", ["是", "否"])
         #expect(await channel.sentTexts == ["要開始嗎？"])
-        #expect(await channel.sentButtons == [["是", "否"]])
+        #expect(await channel.sentButtonLabels == [["是", "否"]])
     }
 
     @Test("工具結果不能當歷史的開頭") func trimKeepsValidStart() async throws {
