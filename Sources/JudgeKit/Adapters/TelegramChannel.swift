@@ -86,6 +86,24 @@ public struct TelegramChannel: Channel {
         try await client.sendChatAction(chatID: chatID)
     }
 
+    /// 狀態訊息靜音送出：長任務期間會更新好幾次，每次都讓手機響很吵。
+    /// 改寫失敗（網路問題、內容沒變）不影響任務本身，所以只記 log。
+    public func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+        let sent = try await client.sendMessage(
+            chatID: chatID, text: text, disableNotification: true)
+        guard let messageID = sent.last?.messageID else { return .unsupported }
+        let client = client
+        let logger = logger
+        return StatusMessage { updated in
+            do {
+                try await client.editMessageText(
+                    chatID: chatID, messageID: messageID, text: updated, replyMarkup: nil)
+            } catch {
+                logger.log(tag: chatID, "更新狀態訊息失敗：\(error.readableMessage)")
+            }
+        }
+    }
+
     /// Telegram 的 setMyCommands 是整份覆蓋，所以不用先刪：
     /// 送出目前支援的清單，上一版留下的指令就會跟著消失。
     public func setCommands(_ commands: [Command]) async throws {

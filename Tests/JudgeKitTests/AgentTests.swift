@@ -160,6 +160,36 @@ struct AgentTests {
         await agent.drain()
         #expect(await channel.sentTexts == ["一", "二", "三"])
     }
+
+    @Test("推論很快結束時不會打擾用戶")
+    func noStatusForFastTurns() async throws {
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: FakeModel(reply: "好"), channel: channel)
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "你好"))
+        await agent.drain()
+        // 預設要 15 秒才回報，這一輪瞬間就結束了
+        #expect(await channel.statuses.isEmpty)
+    }
+
+    @Test("推論拖久了會回報進度，做完改成完成")
+    func reportsProgressForSlowTurns() async throws {
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            tools: [FakeTool(duration: .milliseconds(60))], statusDelay: .milliseconds(10),
+            statusTick: .milliseconds(10),
+            logger: .silent
+        ) { "系統提示" }
+        await agent.handleMessage(
+            IncomingMessage(chatID: "1", userID: "42", text: "做一件久一點的事"))
+        await agent.drain()
+
+        let latest = try #require(await channel.finalStatuses.first)
+        #expect(latest.hasPrefix("✅ 完成"))
+        // 全程只用一則狀態訊息
+        #expect(await channel.statuses.count == 1)
+    }
 }
 
 @Suite("Agent 的工具迴圈")

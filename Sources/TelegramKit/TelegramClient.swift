@@ -42,9 +42,11 @@ public struct TelegramClient: Sendable {
 
     /// 送一則訊息。超過長度上限會自動拆成多則，回傳每一則的結果。
     /// `replyMarkup` 的按鈕在拆成多則時只掛在最後一則，按鈕才會跟在完整內容的結尾。
+    /// `disableNotification` 用在狀態回報這類訊息：照常顯示，但手機不會響。
     @discardableResult
     public func sendMessage(
         chatID: String, text: String, replyMarkup: InlineKeyboardMarkup? = nil,
+        disableNotification: Bool = false,
     ) async throws -> [TelegramSentMessage] {
         var sent: [TelegramSentMessage] = []
         let parts = text.chunked(max: Self.maxMessageLength).filter { !$0.isEmpty }
@@ -53,6 +55,7 @@ public struct TelegramClient: Sendable {
             if let replyMarkup, index == parts.count - 1 {
                 params["reply_markup"] = replyMarkup.json
             }
+            if disableNotification { params["disable_notification"] = .bool(true) }
             sent.append(try await call("sendMessage", params: params))
         }
         return sent

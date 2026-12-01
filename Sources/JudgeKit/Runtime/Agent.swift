@@ -24,6 +24,14 @@ public actor Agent {
     nonisolated let maxSteps: Int
     /// 多久重送一次「正在輸入中」。Telegram 的效果只維持幾秒，所以要比那個短。
     let typingInterval: Duration
+    /// 推論多久之後開始回報進度、之後多久更新一次。測試會調短。
+    let statusDelay: Duration
+    let statusTick: Duration
+
+    /// 推論超過這麼久才開始回報進度。短對話幾秒就結束，太早送只會變成雜訊。
+    public static let statusDelay = Duration.seconds(15)
+    /// 沒有工具事件時，隔這麼久更新一次經過的時間，證明還活著
+    public static let statusTick = Duration.seconds(60)
 
     /// /resume 一次列幾段。手機上一列一顆按鈕，太多會刷掉整個畫面。
     public static let resumeListSize = 10
@@ -49,6 +57,8 @@ public actor Agent {
         tools: [any Tool] = [],
         maxSteps: Int = Config.defaultMaxSteps,
         typingInterval: Duration = .seconds(4),
+        statusDelay: Duration = Agent.statusDelay,
+        statusTick: Duration = Agent.statusTick,
         logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
     ) {
@@ -59,6 +69,8 @@ public actor Agent {
         self.toolSpecs = tools.map(\.spec)
         self.maxSteps = maxSteps
         self.typingInterval = typingInterval
+        self.statusDelay = statusDelay
+        self.statusTick = statusTick
         self.logger = logger
         self.systemPrompt = systemPrompt
     }
@@ -124,17 +136,23 @@ public actor Agent {
         let turnLog = TurnLog(logger: logger, chatID: chatID)
         var stats = TurnStats()
         let started = ContinuousClock.now
+        let status = TurnStatus(
+            channel: channel, chatID: chatID, started: started,
+            delay: statusDelay, tick: statusTick, logger: logger)
+        await status.start()
         turnLog.start()
         do {
             try await startSessionIfNeeded(chatID: chatID, firstText: text)
             try await append(.user(text), chatID: chatID)
-            try await runTurn(chatID: chatID, log: turnLog, stats: &stats)
+            try await runTurn(chatID: chatID, log: turnLog, status: status, stats: &stats)
+            await status.finish()
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started, newTokens: stats.newTokens)
         } catch {
             // 已經寫進資料庫的部分留著，但記憶體裡的上下文可能停在半截的工具呼叫上，
             // 補成「中斷」才不會讓下一則訊息被 API 拒絕
             repairHistory(chatID: chatID)
+            await status.finish(error: error.readableMessage)
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started,
                 error: error.readableMessage)
@@ -151,7 +169,9 @@ public actor Agent {
 
     /// 一則用戶訊息的處理過程：問模型，模型要用工具就執行再問，直到它給出最終回覆。
     /// 中間的過程只留在對話紀錄裡，只有最後的文字會送給用戶。
-    func runTurn(chatID: String, log: TurnLog, stats: inout TurnStats) async throws {
+    func runTurn(
+        chatID: String, log: TurnLog, status: TurnStatus, stats: inout TurnStats
+    ) async throws {
         for step in 1...max(maxSteps, 1) {
             let history = sessions[chatID]?.history ?? []
             log.request(step: step, historyCount: history.count)
@@ -184,6 +204,8 @@ public actor Agent {
             var endsTurn = false
             for call in calls {
                 results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
+                // 工具跑完才是真的有進展，這時候更新用戶才看得出代理人在前進
+                await status.record(step: step, tool: call.name)
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
             try await append(.toolResults(results), chatID: chatID)

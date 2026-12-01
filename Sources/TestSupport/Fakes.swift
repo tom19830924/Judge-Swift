@@ -8,6 +8,8 @@ public actor FakeChannel: Channel {
     public private(set) var typingCount = 0
     /// 最後一次註冊的指令選單，沒註冊過是 nil
     public private(set) var commands: [Command]?
+    /// 送出的狀態訊息，每則記錄它歷次的內容（含第一次送出的文字）
+    public private(set) var statuses: [[String]] = []
     private var incoming: [IncomingMessage]
 
     public init(incoming: [IncomingMessage] = []) {
@@ -30,6 +32,22 @@ public actor FakeChannel: Channel {
     public func setCommands(_ commands: [Command]) async throws {
         self.commands = commands
     }
+
+    public func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+        let index = statuses.count
+        statuses.append([text])
+        return StatusMessage { [weak self] updated in
+            await self?.appendStatus(at: index, updated)
+        }
+    }
+
+    private func appendStatus(at index: Int, _ text: String) {
+        guard statuses.indices.contains(index) else { return }
+        statuses[index].append(text)
+    }
+
+    /// 每則狀態訊息最後顯示的內容
+    public var finalStatuses: [String] { statuses.compactMap(\.last) }
 
     public var sentTexts: [String] { sent.map(\.text) }
     /// 每一則送出的訊息帶了哪些按鈕
@@ -93,20 +111,30 @@ public actor FakeTool: Tool {
     /// 設成 true 模擬 ask 這類把球交還給用戶、跑完就結束一輪的工具
     public nonisolated let endsTurn: Bool
     private var outcomes: [Outcome]
+    /// 跑多久才回來。測試長任務的行為（例如進度回報）時調大一點。
+    private let duration: Duration
     public private(set) var calls: [[String: JSONValue]] = []
     /// 工具收到的環境，測試用來確認 Agent 有把問用戶的能力接上
     public private(set) var contexts: [ToolContext] = []
 
-    public init(name: String = "fake_tool", outcomes: [Outcome], endsTurn: Bool = false) {
+    public init(
+        name: String = "fake_tool", outcomes: [Outcome], endsTurn: Bool = false,
+        duration: Duration = .zero,
+    ) {
         self.spec = ToolSpec(
             name: name, description: "測試用的工具",
             inputSchema: ToolSpec.objectSchema(["value": "任意值"]))
         self.outcomes = outcomes
         self.endsTurn = endsTurn
+        self.duration = duration
     }
 
-    public init(name: String = "fake_tool", output: String = "做好了", endsTurn: Bool = false) {
-        self.init(name: name, outcomes: [.output(output)], endsTurn: endsTurn)
+    public init(
+        name: String = "fake_tool", output: String = "做好了", endsTurn: Bool = false,
+        duration: Duration = .zero,
+    ) {
+        self.init(
+            name: name, outcomes: [.output(output)], endsTurn: endsTurn, duration: duration)
     }
 
     /// log 會顯示這個，測試用來確認 Agent 有把工具自己的摘要印出來
@@ -117,6 +145,7 @@ public actor FakeTool: Tool {
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         calls.append(input)
         contexts.append(context)
+        if duration > .zero { try await Task.sleep(for: duration) }
         guard !outcomes.isEmpty else { return "做好了" }
         switch outcomes.removeFirst() {
         case .output(let text): return text

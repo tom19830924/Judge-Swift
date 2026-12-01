@@ -51,6 +51,22 @@ public struct Command: Sendable, Hashable {
     public var slashed: String { "/" + name }
 }
 
+/// 一則可以持續改寫的狀態訊息。
+///
+/// 長任務期間用來回報進度：訊息原地更新，不會每次都送新的一則把對話灌爆。
+/// 不支援改寫的通訊軟體用 ``StatusMessage/unsupported``，呼叫端不必分兩套寫法。
+public struct StatusMessage: Sendable {
+    /// 把訊息改寫成新的內容。失敗不該中斷任務，所以不丟錯。
+    public var update: @Sendable (String) async -> Void
+
+    public init(update: @escaping @Sendable (String) async -> Void) {
+        self.update = update
+    }
+
+    /// 什麼都不做的狀態訊息，給不支援改寫的通訊軟體用
+    public static let unsupported = StatusMessage { _ in }
+}
+
 /// 通訊軟體（Telegram、之後可能有別的）。
 public protocol Channel: Sendable {
     /// 持續接收訊息，正常情況不會結束。被取消時結束。
@@ -63,6 +79,9 @@ public protocol Channel: Sendable {
     /// 設定輸入框旁邊的指令選單。整份覆蓋，所以送出目前支援的清單就會蓋掉上一版留下的舊指令。
     /// 不支援選單的通訊軟體用預設的空實作。
     func setCommands(_ commands: [Command]) async throws
+    /// 送一則之後可以改寫的狀態訊息，回傳改寫的手把。
+    /// 不支援改寫的通訊軟體用預設實作，回傳 ``StatusMessage/unsupported``。
+    func sendStatus(chatID: String, text: String) async throws -> StatusMessage
 }
 
 extension Channel {
@@ -74,4 +93,8 @@ extension Channel {
     public func typing(chatID: String) async throws {}
 
     public func setCommands(_ commands: [Command]) async throws {}
+
+    public func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+        .unsupported
+    }
 }
