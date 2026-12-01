@@ -132,30 +132,92 @@ struct TelegramChannelTests {
         #expect(converter().incoming(from: callback(data: nil)) == nil)
     }
 
-    @Test("按完會回報收到，並把原訊息改成問題加答案、移除按鈕")
+    @Test("按下最新的問題會回報收到，把原訊息改成問題加答案、移除按鈕")
     func settlesCallbackQuery() async throws {
-        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
-        await makeChannel(transport).settle(callback())
-        #expect(await transport.requests[0].url.path == "/botT/answerCallbackQuery")
-        #expect(await transport.requests[1].url.path == "/botT/editMessageText")
-        let body = try await transport.requestBody(1)
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        // 先送出帶按鈕的問題，這一則才是「最新的問題」
+        try await channel.send(chatID: "100", text: "要開始嗎？", buttons: [ChoiceButton("是")])
+        await channel.handle(callback()) { _ in }
+
+        #expect(await transport.requests[1].url.path == "/botT/answerCallbackQuery")
+        #expect(await transport.requests[2].url.path == "/botT/editMessageText")
+        let body = try await transport.requestBody(2)
         #expect(body["text"] == "要開始嗎？ → 是")
         #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
+    }
+
+    @Test("按下舊問題的按鈕只留下說明，不會變成訊息")
+    func ignoresExpiredButton() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":99}}"#)
+        let channel = makeChannel(transport)
+        // 最新的問題是 99，按的卻是 7：中間已經問過別的問題了
+        try await channel.send(chatID: "100", text: "新的問題？", buttons: [ChoiceButton("好")])
+        let received = Received()
+        await channel.handle(callback()) { await received.add($0.text) }
+
+        #expect(await received.texts.isEmpty)
+        let body = try await transport.requestBody(2)
+        #expect(body["text"]?.stringValue == "要開始嗎？ → \(TelegramChannel.expiredNote)")
+    }
+
+    @Test("沒送過任何按鈕時，按鈕事件一律當成過期")
+    func treatsUnknownButtonAsExpired() async throws {
+        // 重啟後記憶清空就是這個情況：代理人對當時的狀況也沒有記憶了
+        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
+        let received = Received()
+        await makeChannel(transport).handle(callback()) { await received.add($0.text) }
+        #expect(await received.texts.isEmpty)
+        let expired = try await transport.requestBody(1)["text"]?.stringValue
+        #expect(expired == "要開始嗎？ → \(TelegramChannel.expiredNote)")
+    }
+
+    @Test("送出新的按鈕會讓同一個聊天室的舊按鈕失效")
+    func newButtonsExpireOldOnes() async throws {
+        let prompt = LatestPrompt()
+        await prompt.record(chatID: "100", messageID: 7)
+        #expect(await prompt.isLatest(chatID: "100", messageID: 7))
+        await prompt.record(chatID: "100", messageID: 8)
+        #expect(await prompt.isLatest(chatID: "100", messageID: 7) == false)
+        #expect(await prompt.isLatest(chatID: "100", messageID: 8))
+    }
+
+    @Test("各聊天室的最新問題分開記")
+    func tracksPromptsPerChat() async throws {
+        let prompt = LatestPrompt()
+        await prompt.record(chatID: "100", messageID: 7)
+        await prompt.record(chatID: "200", messageID: 9)
+        #expect(await prompt.isLatest(chatID: "100", messageID: 7))
+        #expect(await prompt.isLatest(chatID: "200", messageID: 9))
+        #expect(await prompt.isLatest(chatID: "200", messageID: 7) == false)
+    }
+
+    @Test("不帶按鈕的訊息不會影響最新問題的紀錄")
+    func plainMessagesDoNotRecordPrompt() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        try await channel.send(chatID: "100", text: "要開始嗎？", buttons: [ChoiceButton("是")])
+        // 問完之後又講了幾句話，按鈕仍然有效
+        try await channel.send(chatID: "100", text: "補充說明")
+        #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7))
     }
 
     @Test("長輪詢把按鈕事件也交給 handler")
     func pollsCallbackQuery() async throws {
         let transport = FakeTransport(
             replies: [
+                .json(#"{"ok":true,"result":{"message_id":7}}"#),
                 .json(
                     """
                     {"ok":true,"result":[{"update_id":5,"callback_query":{"id":"cb-1",
                     "from":{"id":42},"data":"是","message":{"message_id":7,"text":"要開始嗎？",
                     "chat":{"id":100,"type":"private"}}}}]}
-                    """)
+                    """),
             ],
             fallback: .json(#"{"ok":true,"result":[]}"#))
         let channel = makeChannel(transport)
+        // 按鈕要先送出去才有效，否則會被當成重啟前的舊按鈕
+        try await channel.send(chatID: "100", text: "要開始嗎？", buttons: [ChoiceButton("是")])
         let received = Received()
         let task = Task { try await channel.start { await received.add($0.text) } }
         try await waitUntil { await received.texts == ["是"] }

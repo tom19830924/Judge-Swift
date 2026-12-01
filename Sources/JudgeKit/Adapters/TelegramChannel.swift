@@ -2,17 +2,40 @@ import Foundation
 import Foundry
 import TelegramKit
 
+/// 記住每個聊天室最新一則帶按鈕的訊息。
+///
+/// 按鈕的 payload 會變成一則普通訊息接在對話的最後面，所以按下舊問題的按鈕時，
+/// 那句回答會脫離它原本的上下文（中間可能隔了幾十則訊息，甚至已經 /new 換了一段對話），
+/// 代理人只會看到突然冒出來的一句話。寧可明確拒絕，也不要產生錯亂的對話。
+actor LatestPrompt {
+    private var messageIDs: [String: Int64] = [:]
+
+    /// 送出新的按鈕就讓同一個聊天室的舊按鈕失效
+    func record(chatID: String, messageID: Int64) {
+        messageIDs[chatID] = messageID
+    }
+
+    func isLatest(chatID: String, messageID: Int64) -> Bool {
+        messageIDs[chatID] == messageID
+    }
+}
+
 /// 把 Telegram SDK 接到 Judge 的 Channel 協定上。
 /// 白名單過濾和長輪詢的重試策略屬於代理人這一側的決定，所以放在這裡而不是 SDK。
 public struct TelegramChannel: Channel {
     /// 收訊息失敗後等多久再試
     public static let defaultRetryDelay = Duration.seconds(3)
+    /// 按下已經失效的按鈕時，顯示在原問題後面的說明
+    static let expiredNote = "⏹ 這個問題已經過去了"
 
     let client: TelegramClient
     /// 只處理這些帳號的私訊。這是唯一的門，因為任何人都找得到這個 bot。
     let allowedUserIDs: Set<String>
     let retryDelay: Duration
     let logger: Logger
+    /// 只有最新一則問題的按鈕能按。重啟後清空，舊按鈕一律失效——
+    /// 重啟後代理人對當時的狀況也沒有記憶了。
+    let latestPrompt = LatestPrompt()
 
     public init(
         client: TelegramClient,
@@ -34,13 +57,7 @@ public struct TelegramChannel: Channel {
                 for update in try await client.getUpdates(offset: offset) {
                     offset = update.updateID + 1
                     if let query = update.callbackQuery {
-                        guard let incoming = incoming(from: query) else {
-                            // 不處理也要回覆，否則用戶手機上的按鈕會一直轉圈
-                            try? await client.answerCallbackQuery(id: query.id)
-                            continue
-                        }
-                        await settle(query)
-                        await onMessage(incoming)
+                        await handle(query, onMessage: onMessage)
                         continue
                     }
                     guard let incoming = incoming(from: update) else { continue }
@@ -57,8 +74,12 @@ public struct TelegramChannel: Channel {
     }
 
     public func send(chatID: String, text: String, buttons: [ChoiceButton]) async throws {
-        try await client.sendMessage(
-            chatID: chatID, text: text, replyMarkup: Self.markup(for: buttons))
+        let markup = Self.markup(for: buttons)
+        let sent = try await client.sendMessage(chatID: chatID, text: text, replyMarkup: markup)
+        // 按鈕只掛在最後一則（長訊息會被拆開），所以記的也是那一則
+        if markup != nil, let last = sent.last {
+            await latestPrompt.record(chatID: chatID, messageID: last.messageID)
+        }
     }
 
     public func typing(chatID: String) async throws {
@@ -82,15 +103,31 @@ public struct TelegramChannel: Channel {
         return usable.isEmpty ? nil : InlineKeyboardMarkup(oneButtonPerRow: usable)
     }
 
-    /// 處理完按鈕事件：回報已收到（手機上的按鈕才會停止轉圈），並把原訊息改成
-    /// 「問題 → 選項」且移除按鈕，避免重複按。失敗不影響訊息本身的處理。
-    func settle(_ query: TelegramCallbackQuery) async {
+    /// 處理一次按鈕事件：先回報收到（手機上的按鈕才會停止轉圈），
+    /// 再判斷這顆按鈕是不是還有效，有效才轉成訊息交給代理人。
+    func handle(
+        _ query: TelegramCallbackQuery, onMessage: @escaping @Sendable (IncomingMessage) async -> Void
+    ) async {
         try? await client.answerCallbackQuery(id: query.id)
-        guard let message = query.message, let choice = query.data else { return }
+        guard let incoming = incoming(from: query), let message = query.message else { return }
+
+        guard await latestPrompt.isLatest(chatID: incoming.chatID, messageID: message.messageID)
+        else {
+            // 過期的按鈕只留下說明，不產生訊息：那句回答已經接不回原本的上下文了
+            logger.log(tag: incoming.chatID, "忽略過期按鈕：\(incoming.text)")
+            await mark(message, with: Self.expiredNote)
+            return
+        }
+        await mark(message, with: query.data ?? "")
+        await onMessage(incoming)
+    }
+
+    /// 把問題那則改寫成「問題 → 結果」並移除按鈕，避免重複按。失敗不影響訊息本身的處理。
+    func mark(_ message: TelegramMessage, with result: String) async {
         let question = message.text ?? ""
         try? await client.editMessageText(
             chatID: String(message.chat.id), messageID: message.messageID,
-            text: question.isEmpty ? choice : "\(question) → \(choice)")
+            text: question.isEmpty ? result : "\(question) → \(result)")
     }
 
     /// 把一筆 update 轉成內部訊息；不該處理的（非私訊、不在白名單、沒有文字）回 nil
