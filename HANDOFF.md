@@ -2,7 +2,7 @@
 
 給下一個接手的代理人／人類看的現況筆記。開發規範看 AGENT.md，專案說明看 README.md。
 
-更新時間：2026-12-01，對應 commit `023114a`（對話改用 session）。
+更新時間：2026-12-01，對應 commit `ab74027`（更新 README 和 HANDOFF）。
 
 ## 現在到哪了
 
@@ -19,11 +19,11 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 - 指令：`/new`、`/resume`（按鈕或編號）、`/status`。
 - 工具：讀檔、寫檔、改檔、跑指令、ask（Telegram inline 按鈕）。
 - log 以一輪推論為單位，含時間、步數、token 用量、工具名稱與摘要。
-- 測試 260 個左右全綠，lint 乾淨。
+- 測試 258 個全綠，lint 乾淨。
 
 ## 最後一步做了什麼
 
-`023114a` 把記憶體裡的歷史換成 SQLite 的 session，分三個 commit：
+把記憶體裡的歷史換成 SQLite 的 session，分四個 commit：
 
 1. `6062e00` 按鈕拆成 `ChoiceButton`（label / payload）：清單類選項要顯示完整標題，
    但 Telegram 的 callback_data 只有 64 bytes，所以按下去送出的是 `/resume 2`。
