@@ -17,6 +17,7 @@ let package = Package(
         // 通用元件單獨提供，換個專案也能只拿這兩個
         .library(name: "Foundry", targets: ["Foundry"]),
         .library(name: "HTTPKit", targets: ["HTTPKit"]),
+        .library(name: "SQLiteKit", targets: ["SQLiteKit"]),
         .library(name: "AnthropicKit", targets: ["AnthropicKit"]),
         .library(name: "TelegramKit", targets: ["TelegramKit"]),
     ],
@@ -26,6 +27,8 @@ let package = Package(
         .target(name: "Foundry", swiftSettings: shared),
         // HTTP：請求、重試、JSON 編解碼
         .target(name: "HTTPKit", dependencies: ["Foundry"], swiftSettings: shared),
+        // SQLite 的薄包裝，用系統內建的 libsqlite3
+        .target(name: "SQLiteKit", swiftSettings: shared, linkerSettings: [.linkedLibrary("sqlite3")]),
 
         // ---- 外部服務的 SDK：各自獨立，不知道 Judge 的存在 ----
         .target(name: "AnthropicKit", dependencies: ["Foundry", "HTTPKit"], swiftSettings: shared),
@@ -35,7 +38,7 @@ let package = Package(
         // Adapters 負責把外部 SDK 接到 Core 的協定上，SDK 本身不用認識 Judge
         .target(
             name: "JudgeKit",
-            dependencies: ["Foundry", "HTTPKit", "AnthropicKit", "TelegramKit"],
+            dependencies: ["Foundry", "HTTPKit", "SQLiteKit", "AnthropicKit", "TelegramKit"],
             swiftSettings: shared,
         ),
         // 進入點，只負責呼叫 JudgeKit。邏輯放 library 才測得到，所以這裡只有幾行。
@@ -47,6 +50,7 @@ let package = Package(
 
         .testTarget(name: "FoundryTests", dependencies: ["Foundry"], swiftSettings: shared),
         .testTarget(name: "HTTPKitTests", dependencies: ["HTTPKit", "TestSupport"], swiftSettings: shared),
+        .testTarget(name: "SQLiteKitTests", dependencies: ["SQLiteKit"], swiftSettings: shared),
         .testTarget(
             name: "AnthropicKitTests", dependencies: ["AnthropicKit", "TestSupport"], swiftSettings: shared),
         .testTarget(
