@@ -3,9 +3,10 @@
 /Packages
 xcuserdata/
 DerivedData/
-.swiftpm/configuration/registries.json
-.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
 .netrc
+
+# Xcode 的本機狀態：scheme 由 Package.swift 自動產生，其餘是個人 UI 設定
+.swiftpm/
 
 # 機密和本機資料
 .env
@@ -17,3 +18,5 @@ DerivedData/
 .judge/
 judge.config.json
 .vscode/
+# 本機代理人工具的狀態，含機密
+.agentmux/
