@@ -275,6 +275,16 @@ public actor Agent {
 
     // MARK: - 指令
 
+    /// 這個代理人支援的指令，啟動時註冊成通訊軟體的指令選單。
+    ///
+    /// 這是唯一的事實來源：``runCommand(_:chatID:)`` 的分支要跟這份清單一致，
+    /// 有測試會檢查。加指令時兩邊一起改。
+    public static let commands: [Command] = [
+        Command(name: "new", description: "開新的對話"),
+        Command(name: "resume", description: "恢復之前的對話"),
+        Command(name: "status", description: "看目前的模型和對話"),
+    ]
+
     func runCommand(_ text: String, chatID: String) async {
         let parts = text.split(separator: " ", maxSplits: 1)
         let name = parts.first.map(String.init) ?? text

@@ -6,6 +6,8 @@ import JudgeKit
 public actor FakeChannel: Channel {
     public private(set) var sent: [(chatID: String, text: String, buttons: [ChoiceButton])] = []
     public private(set) var typingCount = 0
+    /// 最後一次註冊的指令選單，沒註冊過是 nil
+    public private(set) var commands: [Command]?
     private var incoming: [IncomingMessage]
 
     public init(incoming: [IncomingMessage] = []) {
@@ -23,6 +25,10 @@ public actor FakeChannel: Channel {
 
     public func typing(chatID: String) async throws {
         typingCount += 1
+    }
+
+    public func setCommands(_ commands: [Command]) async throws {
+        self.commands = commands
     }
 
     public var sentTexts: [String] { sent.map(\.text) }

@@ -35,6 +35,22 @@ public struct ChoiceButton: Sendable, Hashable {
     }
 }
 
+/// 輸入框旁邊的指令選單裡的一項。
+public struct Command: Sendable, Hashable {
+    /// 不含斜線的名稱，例如 `new`
+    public var name: String
+    /// 選單上顯示的一行說明
+    public var description: String
+
+    public init(name: String, description: String) {
+        self.name = name
+        self.description = description
+    }
+
+    /// 用戶實際要打的字
+    public var slashed: String { "/" + name }
+}
+
 /// 通訊軟體（Telegram、之後可能有別的）。
 public protocol Channel: Sendable {
     /// 持續接收訊息，正常情況不會結束。被取消時結束。
@@ -44,6 +60,9 @@ public protocol Channel: Sendable {
     func send(chatID: String, text: String, buttons: [ChoiceButton]) async throws
     /// 顯示「正在輸入中」。效果只維持幾秒，呼叫端要定期重送；不支援的通訊軟體用預設的空實作。
     func typing(chatID: String) async throws
+    /// 設定輸入框旁邊的指令選單。整份覆蓋，所以送出目前支援的清單就會蓋掉上一版留下的舊指令。
+    /// 不支援選單的通訊軟體用預設的空實作。
+    func setCommands(_ commands: [Command]) async throws
 }
 
 extension Channel {
@@ -53,4 +72,6 @@ extension Channel {
     }
 
     public func typing(chatID: String) async throws {}
+
+    public func setCommands(_ commands: [Command]) async throws {}
 }

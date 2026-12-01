@@ -205,6 +205,21 @@ struct TelegramChannelTests {
         _ = try? await task.value
         #expect(await transport.requestCount >= 2)
     }
+    @Test("註冊指令選單會送出不帶斜線的名稱和說明")
+    func registersCommandMenu() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
+        try await makeChannel(transport).setCommands([
+            Command(name: "new", description: "開新的對話"),
+            Command(name: "status", description: "看目前的模型和對話"),
+        ])
+
+        let body = try await transport.requestBody(0)
+        #expect(body["commands"]?.arrayValue?.count == 2)
+        // Telegram 的 command 欄位不帶斜線，帶了會被拒絕
+        #expect(body["commands"]?.arrayValue?.first?["command"] == "new")
+        #expect(body["commands"]?.arrayValue?.first?["description"] == "開新的對話")
+        #expect(await transport.requests.first?.url.absoluteString.hasSuffix("setMyCommands") == true)
+    }
 }
 
 @Suite("Telegram 通訊軟體定義")

@@ -19,6 +19,13 @@ public enum Runtime {
         let launch = try await prepare(arguments: arguments, cwd: cwd, logger: logger)
         logger.log(launch.banner)
         let agent = launch.agent
+        // 先更新指令選單：整份覆蓋，把上一版留下的舊指令蓋掉。
+        // 註冊不上不影響對話，記一行就好，不要讓代理人起不來
+        do {
+            try await launch.channel.setCommands(Agent.commands)
+        } catch {
+            logger.log("指令選單註冊失敗：\(error.readableMessage)")
+        }
         // 先接回舊對話再開始收訊息，重啟的通知才不會夾在新訊息中間
         await agent.restoreAll()
         try await launch.channel.start { incoming in

@@ -2,7 +2,7 @@
 
 給下一個接手的代理人／人類看的現況筆記。開發規範看 AGENT.md，專案說明看 README.md。
 
-更新時間：2026-12-01，對應 commit `5d02956`（.gitignore 排除 Xcode 本機狀態和 agentmux）。
+更新時間：2026-12-01，對應 commit `64ad874`（HANDOFF 的缺口清單改寫成分階段的路線圖）。
 
 ## 現在到哪了
 
@@ -16,14 +16,25 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 - 設定：`.judge/agents/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`，`maxSteps` 可調。
 - 對話迴圈 `Agent`：每個聊天室一段進行中的對話、同一聊天室排隊處理、「正在輸入中」、步數上限。
 - 對話紀錄 `SessionStore`：一個聊天室多段對話，訊息即時寫入，讀回來會修復成 API 接受的形狀。
-- 指令：`/new`、`/resume`（按鈕或編號）、`/status`。
+- 指令：`/new`、`/resume`（按鈕或編號）、`/status`，啟動時註冊成 Telegram 的指令選單。
 - 工具：讀檔、寫檔、改檔、跑指令、ask（Telegram inline 按鈕）。
 - log 以一輪推論為單位，含時間、步數、token 用量、工具名稱與摘要。
-- 測試 244 個全綠，lint 乾淨。
+- 測試 250 個全綠，lint 乾淨。
 
 ## 最後一步做了什麼
 
-`49f7bc7` ask 的問題併上模型這一步講的話。
+啟動時註冊指令選單，蓋掉舊版殘留的指令。
+
+Telegram 的指令選單存在伺服器端、綁在 bot token 上。TS 版註冊過六個指令，
+換成 Swift 版後沒有覆蓋，所以選單一直列著 `/rename`、`/model`、`/stop` 這些
+Swift 版根本不認得的指令，按下去只會回「不認識的指令」。
+
+`setMyCommands` 是整份覆蓋，不需要先刪：啟動時送出 `Agent.commands`
+就會蓋掉舊的。`Agent.commands` 是指令的單一事實來源，有一個測試會逐一
+執行清單上的每個指令，確認不會落到「不認識的指令」分支，
+避免之後加指令時忘了同步。
+
+在那之前是 `49f7bc7` ask 的問題併上模型這一步講的話。
 
 原本只有「這一步沒有工具呼叫」時才把模型的文字送給用戶，但模型習慣
 把分析寫在文字裡、只把問句放進工具參數，所以 ask 之前的說明整段被當成
@@ -57,7 +68,7 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 | --- | --- | --- |
 | system prompt 補段落 | 目前只有「身分」和「回覆」兩段，少了「## 工具」（講工作目錄在哪、指令沒有 stdin、要用 ask 給按鈕）和「## 關於 IDENTITY.md」（講用戶要改人格時該改哪個檔）。代理人現在不知道自己的工作目錄和 IDENTITY.md 路徑。 | `src/prompt.ts` |
 | pid 鎖 | 同一個代理人跑兩個會搶同一個 bot token，Telegram 回 409，而且兩個程式寫同一份 DB。`AgentPaths` 已經有 `pid` 的位置概念，缺實作。 | `src/profile.ts` 的 `acquireLock` |
-| 指令選單註冊 | 讓 Telegram 的「/」選單列出可用指令，不用背。需要 `Channel` 加一個可選的 `setCommands`。 | `src/agent.ts` 的 `COMMANDS` |
+| ~~指令選單註冊~~ | 已完成（`Agent.commands` + `Channel.setCommands`）。 | — |
 
 ### 第 2 階段：上下文安全
 

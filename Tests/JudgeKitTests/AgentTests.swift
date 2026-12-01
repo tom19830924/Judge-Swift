@@ -133,6 +133,22 @@ struct AgentTests {
         #expect(await channel.sentTexts[0].contains("/nope"))
     }
 
+    @Test("指令選單列出的每個指令都真的能用")
+    func everyAdvertisedCommandWorks() async throws {
+        // 選單是整份覆蓋送給通訊軟體的，列了做不到的指令等於騙用戶。
+        // 加指令時 Agent.commands 和 runCommand 的分支要一起改，這個測試就是防呆
+        for command in Agent.commands {
+            let channel = FakeChannel()
+            let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
+            await agent.handleMessage(
+                IncomingMessage(chatID: "1", userID: "42", text: command.slashed))
+            await agent.drain()
+            let replies = await channel.sentTexts
+            #expect(replies.count == 1, "\(command.slashed) 沒有回應")
+            #expect(replies.first?.contains("不認識的指令") == false, "\(command.slashed) 不被支援")
+        }
+    }
+
     @Test("同一個聊天室的訊息依序處理")
     func processesInOrder() async throws {
         let model = FakeModel(replies: [.text("一"), .text("二"), .text("三")])

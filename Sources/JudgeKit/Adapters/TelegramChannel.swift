@@ -65,6 +65,13 @@ public struct TelegramChannel: Channel {
         try await client.sendChatAction(chatID: chatID)
     }
 
+    /// Telegram 的 setMyCommands 是整份覆蓋，所以不用先刪：
+    /// 送出目前支援的清單，上一版留下的指令就會跟著消失。
+    public func setCommands(_ commands: [Command]) async throws {
+        try await client.setMyCommands(
+            commands.map { TelegramCommand(command: $0.name, description: $0.description) })
+    }
+
     /// 按鈕的 payload 當成 callback_data：按下去就等於用戶打了那句話，不用在本地存任何狀態，
     /// 重啟後舊訊息上的按鈕照樣能用。payload 塞不進 64 bytes 的 callback_data 時直接略過。
     static func markup(for buttons: [ChoiceButton]) -> InlineKeyboardMarkup? {
