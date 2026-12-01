@@ -16,9 +16,11 @@ public enum Runtime {
         cwd: String = FileManager.default.currentDirectoryPath,
         logger: Logger = .standard,
     ) async throws {
-        let launch = try prepare(arguments: arguments, cwd: cwd, logger: logger)
+        let launch = try await prepare(arguments: arguments, cwd: cwd, logger: logger)
         logger.log(launch.banner)
         let agent = launch.agent
+        // 先接回舊對話再開始收訊息，重啟的通知才不會夾在新訊息中間
+        await agent.restoreAll()
         try await launch.channel.start { incoming in
             await agent.handleMessage(incoming)
         }
@@ -29,7 +31,7 @@ public enum Runtime {
         arguments: [String],
         cwd: String = FileManager.default.currentDirectoryPath,
         logger: Logger = .standard,
-    ) throws -> Launch {
+    ) async throws -> Launch {
         let home = try AgentPaths.resolveHome(cwd: cwd)
         guard let name = arguments.first, !name.hasPrefix("-") else {
             throw RuntimeError.message("用法：judge <代理人名稱>\n\(agentsHint(home: home))")
@@ -58,9 +60,11 @@ public enum Runtime {
         let channelName = channelKind.displayName
         // 機密不傳給子程序：指令跑起來的程式看不到 API key 和 bot token
         let secretKeys = (provider.fields + channelKind.fields).filter(\.secret).map(\.key)
+        let store = try await SessionStore(path: paths.db)
         let agent = Agent(
             model: model,
             channel: channel,
+            store: store,
             tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys),
             maxSteps: config.steps,
             logger: logger,

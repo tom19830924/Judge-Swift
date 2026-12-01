@@ -51,7 +51,10 @@ struct LogTests {
                         text: "好的", stopReason: .end, rawStopReason: "end_turn",
                         usage: Usage(inputTokens: 10, outputTokens: 2)))
             ])
-        let agent = Agent(model: model, channel: FakeChannel(), logger: collector.logger()) { "S" }
+        let agent = Agent(
+            model: model, channel: FakeChannel(), store: try await SessionStore(path: ":memory:"),
+            logger: collector.logger()
+        ) { "S" }
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
@@ -71,7 +74,8 @@ struct LogTests {
     func omitsUsage() async throws {
         let collector = LogCollector()
         let agent = Agent(
-            model: FakeModel(reply: "好的"), channel: FakeChannel(), logger: collector.logger()
+            model: FakeModel(reply: "好的"), channel: FakeChannel(),
+            store: try await SessionStore(path: ":memory:"), logger: collector.logger()
         ) { "S" }
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
@@ -85,7 +89,8 @@ struct LogTests {
         let collector = LogCollector()
         let model = FakeModel(replies: [.toolCall("fake_tool", ["value": "細節"]), .text("好")])
         let agent = Agent(
-            model: model, channel: FakeChannel(), tools: [FakeTool()], logger: collector.logger()
+            model: model, channel: FakeChannel(), store: try await SessionStore(path: ":memory:"),
+            tools: [FakeTool()], logger: collector.logger()
         ) { "S" }
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
@@ -101,7 +106,10 @@ struct LogTests {
         let collector = LogCollector()
         let channel = FakeChannel()
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了"))])
-        let agent = Agent(model: model, channel: channel, logger: collector.logger()) { "S" }
+        let agent = Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            logger: collector.logger()
+        ) { "S" }
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
         await agent.drain()

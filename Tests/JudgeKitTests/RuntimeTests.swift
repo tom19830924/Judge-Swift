@@ -15,8 +15,8 @@ struct RuntimeTests {
         """#,
         env: String = "MIXROUTE_API_KEY=K\nTELEGRAM_BOT_TOKEN=T\n",
         identity: String? = nil,
-        _ body: (String) throws -> Void,
-    ) rethrows {
+        _ body: (String) async throws -> Void,
+    ) async rethrows {
         let cwd = NSTemporaryDirectory() + "judge-runtime-" + UUID().uuidString
         let dir = cwd + "/.judge/agents/" + name
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -26,22 +26,22 @@ struct RuntimeTests {
         if let identity {
             try? identity.write(toFile: dir + "/IDENTITY.md", atomically: true, encoding: .utf8)
         }
-        try body(cwd)
+        try await body(cwd)
     }
 
     @Test("組裝成功，banner 帶上代理人、通訊軟體和模型")
-    func preparesAgent() throws {
-        try withAgent { cwd in
-            let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+    func preparesAgent() async throws {
+        try await withAgent { cwd in
+            let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             #expect(launch.banner.contains("Judge 已啟動：demo（Telegram × claude-test）"))
             #expect(launch.banner.contains(cwd))
         }
     }
 
     @Test("maxSteps 會傳給代理人，沒寫就用預設值")
-    func passesMaxSteps() throws {
-        try withAgent { cwd in
-            let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+    func passesMaxSteps() async throws {
+        try await withAgent { cwd in
+            let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             #expect(launch.agent.maxSteps == Config.defaultMaxSteps)
         }
         let config = #"""
@@ -49,17 +49,17 @@ struct RuntimeTests {
              "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}},
              "maxSteps":80}
             """#
-        try withAgent(config: config) { cwd in
-            let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+        try await withAgent(config: config) { cwd in
+            let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             #expect(launch.agent.maxSteps == 80)
         }
     }
 
     @Test("沒給代理人名稱時顯示用法和可用的代理人")
-    func requiresAgentName() throws {
-        try withAgent { cwd in
+    func requiresAgentName() async throws {
+        try await withAgent { cwd in
             do {
-                _ = try Runtime.prepare(arguments: [], cwd: cwd, logger: .silent)
+                _ = try await Runtime.prepare(arguments: [], cwd: cwd, logger: .silent)
                 Issue.record("應該要丟錯")
             } catch let error as RuntimeError {
                 #expect(error.message.contains("用法：judge"))
@@ -69,19 +69,19 @@ struct RuntimeTests {
     }
 
     @Test("參數看起來像選項時也當成沒給名稱")
-    func rejectsFlagAsName() throws {
-        try withAgent { cwd in
-            #expect(throws: RuntimeError.self) {
-                _ = try Runtime.prepare(arguments: ["--help"], cwd: cwd, logger: .silent)
+    func rejectsFlagAsName() async throws {
+        try await withAgent { cwd in
+            await #expect(throws: RuntimeError.self) {
+                _ = try await Runtime.prepare(arguments: ["--help"], cwd: cwd, logger: .silent)
             }
         }
     }
 
     @Test("代理人不存在時列出有哪些")
-    func reportsMissingAgent() throws {
-        try withAgent { cwd in
+    func reportsMissingAgent() async throws {
+        try await withAgent { cwd in
             do {
-                _ = try Runtime.prepare(arguments: ["nope"], cwd: cwd, logger: .silent)
+                _ = try await Runtime.prepare(arguments: ["nope"], cwd: cwd, logger: .silent)
                 Issue.record("應該要丟錯")
             } catch let error as RuntimeError {
                 #expect(error.message.contains("找不到代理人「nope」"))
@@ -91,20 +91,20 @@ struct RuntimeTests {
     }
 
     @Test("執行位置沒有 .judge 就報錯")
-    func requiresJudgeDirectory() throws {
+    func requiresJudgeDirectory() async throws {
         let empty = NSTemporaryDirectory() + "judge-empty-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: empty, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: empty) }
-        #expect(throws: RuntimeError.self) {
-            _ = try Runtime.prepare(arguments: ["demo"], cwd: empty, logger: .silent)
+        await #expect(throws: RuntimeError.self) {
+            _ = try await Runtime.prepare(arguments: ["demo"], cwd: empty, logger: .silent)
         }
     }
 
     @Test("缺機密時明確說缺什麼")
-    func reportsMissingSecret() throws {
-        try withAgent(env: "TELEGRAM_BOT_TOKEN=T\n") { cwd in
+    func reportsMissingSecret() async throws {
+        try await withAgent(env: "TELEGRAM_BOT_TOKEN=T\n") { cwd in
             do {
-                _ = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+                _ = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
                 Issue.record("應該要丟錯")
             } catch let error as MissingSettings {
                 #expect(error.message.contains("API key"))
@@ -113,23 +113,23 @@ struct RuntimeTests {
     }
 
     @Test("不認識的服務商會報錯")
-    func rejectsUnknownProvider() throws {
+    func rejectsUnknownProvider() async throws {
         let config = #"""
             {"provider":{"id":"nope","settings":{}},
              "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
             """#
-        try withAgent(config: config) { cwd in
-            #expect(throws: UnknownComponent.self) {
-                _ = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+        try await withAgent(config: config) { cwd in
+            await #expect(throws: UnknownComponent.self) {
+                _ = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             }
         }
     }
 
     @Test("設定檔壞掉時訊息指出是哪個檔")
-    func reportsBrokenConfig() throws {
-        try withAgent(config: "{") { cwd in
+    func reportsBrokenConfig() async throws {
+        try await withAgent(config: "{") { cwd in
             do {
-                _ = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+                _ = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
                 Issue.record("應該要丟錯")
             } catch let error as RuntimeError {
                 #expect(error.message.contains("config.json"))
@@ -139,8 +139,8 @@ struct RuntimeTests {
 
     @Test("IDENTITY.md 會進 system prompt")
     func loadsIdentity() async throws {
-        try withAgent(identity: "你是測試代理人") { cwd in
-            let launch = try Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+        try await withAgent(identity: "你是測試代理人") { cwd in
+            let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             // systemPrompt 是每次推論才讀，這裡直接驗組出來的內容
             #expect(launch.banner.contains("demo"))
             _ = launch.agent

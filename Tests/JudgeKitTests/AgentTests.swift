@@ -7,16 +7,19 @@ import Testing
 
 @Suite("Agent")
 struct AgentTests {
-    func makeAgent(model: FakeModel, channel: FakeChannel, maxHistory: Int = 100) -> Agent {
-        // 測試不印 log，免得蓋掉測試結果
-        Agent(model: model, channel: channel, maxHistory: maxHistory, logger: .silent) { "系統提示" }
+    func makeAgent(model: FakeModel, channel: FakeChannel) async throws -> Agent {
+        // 測試不印 log，免得蓋掉測試結果；對話存在記憶體資料庫，測試之間互不影響
+        Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            logger: .silent
+        ) { "系統提示" }
     }
 
     @Test("收到訊息會問模型並把回覆送回同一個聊天室")
     func repliesToMessage() async throws {
         let model = FakeModel(reply: "你好")
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
         await agent.drain()
 
@@ -31,7 +34,7 @@ struct AgentTests {
     func keepsHistory() async throws {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
         await agent.drain()
@@ -44,7 +47,7 @@ struct AgentTests {
     func separatesChats() async throws {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "B"))
@@ -53,31 +56,20 @@ struct AgentTests {
         #expect(await model.requests[1].messages == [.user("B")])
     }
 
-    @Test("超過上限的歷史會丟掉最舊的")
-    func trimsHistory() async throws {
-        let model = FakeModel(replies: [.text("一"), .text("二"), .text("三")])
-        let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, maxHistory: 2)
-        for text in ["A", "B", "C"] {
-            await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
-            await agent.drain()
-        }
-        // 存回去時留最後 2 則（上一輪的問答），加上這次的新訊息共 3 則
-        #expect(await model.requests[2].messages == [.user("B"), .assistant("二"), .user("C")])
-    }
-
     @Test("模型出錯時告訴用戶，而且不污染歷史")
     func reportsModelError() async throws {
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了")), .text("好")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("炸了"))
 
+        // 失敗的那輪留在紀錄裡，下一則訊息接得上（連續的用戶訊息併成一則）
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
         await agent.drain()
-        #expect(await model.requests[1].messages == [.user("B")])
+        #expect(
+            await model.requests[1].messages == [Message(role: .user, content: [.text("A"), .text("B")])])
     }
 
     @Test("模型回空字串時說明原因，不送空訊息")
@@ -86,17 +78,17 @@ struct AgentTests {
             .response(ModelResponse(text: "  ", stopReason: .maxTokens, rawStopReason: "max_tokens"))
         ])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("max_tokens"))
     }
 
-    @Test("/new 清掉這個聊天室的歷史")
-    func newCommandClearsHistory() async throws {
+    @Test("/new 之後開新的一段，不帶舊的上下文")
+    func newCommandStartsFreshSession() async throws {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/new"))
@@ -112,7 +104,7 @@ struct AgentTests {
     func statusCommand() async throws {
         let model = FakeModel(model: "m-1", replies: [.text("一")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
         await agent.drain()
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
@@ -121,11 +113,20 @@ struct AgentTests {
         #expect(await channel.sentTexts[1].contains("2 則"))
     }
 
+    @Test("/status 在還沒開始時說明下一則會開新的一段")
+    func statusBeforeFirstMessage() async throws {
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
+        await agent.drain()
+        #expect(await channel.sentTexts[0].contains("還沒開始"))
+    }
+
     @Test("不認識的指令會講出來，不會送去問模型")
     func unknownCommand() async throws {
         let model = FakeModel(replies: [])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/nope"))
         await agent.drain()
         #expect(await model.requests.isEmpty)
@@ -136,7 +137,7 @@ struct AgentTests {
     func processesInOrder() async throws {
         let model = FakeModel(replies: [.text("一"), .text("二"), .text("三")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel)
+        let agent = try await makeAgent(model: model, channel: channel)
         for text in ["A", "B", "C"] {
             await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
         }
@@ -149,10 +150,11 @@ struct AgentTests {
 struct AgentToolLoopTests {
     func makeAgent(
         model: FakeModel, channel: FakeChannel, tools: [any Tool], maxSteps: Int = 30,
-    ) -> Agent {
-        Agent(model: model, channel: channel, tools: tools, maxSteps: maxSteps, logger: .silent) {
-            "系統提示"
-        }
+    ) async throws -> Agent {
+        Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            tools: tools, maxSteps: maxSteps, logger: .silent
+        ) { "系統提示" }
     }
 
     func send(_ agent: Agent, _ text: String) async {
@@ -163,7 +165,7 @@ struct AgentToolLoopTests {
     @Test("工具清單會送給模型")
     func passesToolSpecs() async throws {
         let model = FakeModel(reply: "好")
-        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [FakeTool()])
+        let agent = try await makeAgent(model: model, channel: FakeChannel(), tools: [FakeTool()])
         await send(agent, "A")
         #expect(await model.requests[0].tools.map(\.name) == ["fake_tool"])
     }
@@ -173,7 +175,7 @@ struct AgentToolLoopTests {
         let tool = FakeTool(outcomes: [.output("工具輸出")])
         let model = FakeModel(replies: [.toolCall("fake_tool", ["value": "x"]), .text("做完了")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
         await send(agent, "A")
 
         #expect(await tool.calls == [["value": "x"]])
@@ -202,7 +204,7 @@ struct AgentToolLoopTests {
                     ], stopReason: .toolUse)),
             .text("好"),
         ])
-        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [first, second])
+        let agent = try await makeAgent(model: model, channel: FakeChannel(), tools: [first, second])
         await send(agent, "A")
 
         #expect(
@@ -217,7 +219,7 @@ struct AgentToolLoopTests {
         let tool = FakeTool(outcomes: [.failure(ToolError.failed("檔案不見了"))])
         let model = FakeModel(replies: [.toolCall("fake_tool"), .text("換個方式")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
         await send(agent, "A")
 
         #expect(
@@ -229,7 +231,7 @@ struct AgentToolLoopTests {
     @Test("模型叫了不存在的工具，告訴它沒有這個工具")
     func reportsUnknownTool() async throws {
         let model = FakeModel(replies: [.toolCall("nope"), .text("好")])
-        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [FakeTool()])
+        let agent = try await makeAgent(model: model, channel: FakeChannel(), tools: [FakeTool()])
         await send(agent, "A")
 
         #expect(
@@ -241,7 +243,7 @@ struct AgentToolLoopTests {
     func notesEmptyToolOutput() async throws {
         let tool = FakeTool(outcomes: [.output("")])
         let model = FakeModel(replies: [.toolCall("fake_tool"), .text("好")])
-        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [tool])
+        let agent = try await makeAgent(model: model, channel: FakeChannel(), tools: [tool])
         await send(agent, "A")
 
         #expect(
@@ -254,27 +256,55 @@ struct AgentToolLoopTests {
         let tool = FakeTool(outcomes: Array(repeating: .output("還在做"), count: 10))
         let model = FakeModel(replies: Array(repeating: .toolCall("fake_tool"), count: 10))
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, tools: [tool], maxSteps: 3)
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool], maxSteps: 3)
         await send(agent, "A")
 
         #expect(await model.requests.count == 3)
         #expect(await channel.sentTexts[0].contains("步數上限（3）"))
     }
 
-    @Test("工具跑到一半模型出錯，整輪不留進歷史")
-    func discardsHistoryOnFailure() async throws {
+    @Test("工具跑到一半模型出錯，做過的事留著，下一則訊息接得上")
+    func keepsHistoryOnFailure() async throws {
         let tool = FakeTool(outcomes: [.output("做好了")])
         let model = FakeModel(replies: [
             .toolCall("fake_tool"), .failure(RuntimeError.message("炸了")), .text("好"),
         ])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
         await send(agent, "A")
         #expect(await channel.sentTexts[0].contains("炸了"))
 
-        // 半截的工具呼叫沒有結果，下次會被 API 拒絕，所以整輪都不能留
+        // 工具呼叫和它的結果都還在，用戶的新訊息併進最後那則用戶訊息
         await send(agent, "B")
-        #expect(await model.requests[2].messages == [.user("B")])
+        #expect(
+            await model.requests[2].messages == [
+                .user("A"),
+                Message(role: .assistant, content: [.toolCall(ToolCall(id: "call-1", name: "fake_tool"))]),
+                Message(
+                    role: .user,
+                    content: [
+                        .toolResult(ToolResult(callID: "call-1", content: "做好了")), .text("B"),
+                    ]),
+            ])
+    }
+
+    @Test("模型在工具呼叫之後才出錯時，缺的結果會補成中斷")
+    func repairsDanglingToolCall() async throws {
+        // 模型要求用不存在的工具以外的狀況：這裡讓第一次回應就帶呼叫，但工具執行前就中止
+        let model = FakeModel(replies: [
+            .response(
+                ModelResponse(
+                    content: [.toolCall(ToolCall(id: "c1", name: "不存在的工具"))], stopReason: .toolUse)),
+            .failure(RuntimeError.message("炸了")), .text("好"),
+        ])
+        let agent = try await makeAgent(model: model, channel: FakeChannel(), tools: [])
+        await send(agent, "A")
+        await send(agent, "B")
+
+        let messages = await model.requests[2].messages
+        // 未知的工具也會產生錯誤結果，呼叫和結果成對，下一則訊息才接得上
+        #expect(messages.count == 3)
+        #expect(messages[2].role == .user)
     }
 
     @Test("終止型工具跑完就結束這一輪，不再問模型")
@@ -282,7 +312,7 @@ struct AgentToolLoopTests {
         let tool = FakeTool(output: "已送出問題", endsTurn: true)
         let model = FakeModel(replies: [.toolCall("fake_tool"), .text("不該問到這句")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
         await send(agent, "A")
 
         #expect(await model.requests.count == 1)
@@ -294,16 +324,20 @@ struct AgentToolLoopTests {
     func keepsHistoryAfterTerminatingTool() async throws {
         let tool = FakeTool(output: "已送出問題", endsTurn: true)
         let model = FakeModel(replies: [.toolCall("fake_tool"), .text("好")])
-        let agent = makeAgent(model: model, channel: FakeChannel(), tools: [tool])
+        let agent = try await makeAgent(model: model, channel: FakeChannel(), tools: [tool])
         await send(agent, "A")
         await send(agent, "是")
 
+        // 回答併進工具結果那則，維持用戶與模型交替
         #expect(
             await model.requests[1].messages == [
                 .user("A"),
                 Message(role: .assistant, content: [.toolCall(ToolCall(id: "call-1", name: "fake_tool"))]),
-                .toolResults([ToolResult(callID: "call-1", content: "已送出問題")]),
-                .user("是"),
+                Message(
+                    role: .user,
+                    content: [
+                        .toolResult(ToolResult(callID: "call-1", content: "已送出問題")), .text("是"),
+                    ]),
             ])
     }
 
@@ -312,7 +346,7 @@ struct AgentToolLoopTests {
         let tool = FakeTool(endsTurn: true)
         let model = FakeModel(replies: [.toolCall("fake_tool")])
         let channel = FakeChannel()
-        let agent = makeAgent(model: model, channel: channel, tools: [tool])
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
         await send(agent, "A")
 
         let context = try #require(await tool.contexts.first)
@@ -321,18 +355,187 @@ struct AgentToolLoopTests {
         #expect(await channel.sentButtonLabels == [["是", "否"]])
     }
 
-    @Test("工具結果不能當歷史的開頭") func trimKeepsValidStart() async throws {
-        let agent = Agent(
-            model: FakeModel(replies: []), channel: FakeChannel(), maxHistory: 3, logger: .silent,
-        ) { "系統提示" }
-        let history: [Message] = [
-            .user("A"),
-            Message(role: .assistant, content: [.toolCall(ToolCall(id: "x", name: "t"))]),
-            .toolResults([ToolResult(callID: "x", content: "ok")]),
-            .assistant("好"),
-            .user("B"),
-        ]
-        // 留最後 3 則會從工具結果開頭，再往後丟到遇見用戶自己打的訊息為止
-        #expect(await agent.trimmed(history) == [.user("B")])
+}
+
+@Suite("Agent 的對話管理")
+struct AgentSessionTests {
+    func makeAgent(
+        model: FakeModel, channel: FakeChannel, store: SessionStore,
+    ) -> Agent {
+        Agent(model: model, channel: channel, store: store, logger: .silent) { "系統提示" }
+    }
+
+    func send(_ agent: Agent, _ text: String) async {
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
+        await agent.drain()
+    }
+
+    @Test("對話會寫進資料庫，標題取第一句話")
+    func persistsConversation() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let agent = makeAgent(model: FakeModel(reply: "你好"), channel: FakeChannel(), store: store)
+        await send(agent, "幫我看一下程式")
+
+        let recent = try await store.recentSessions(chatID: "1", limit: 10)
+        #expect(recent.count == 1)
+        #expect(recent[0].title == "幫我看一下程式")
+        #expect(try await store.messages(of: recent[0].id) == [.user("幫我看一下程式"), .assistant("你好")])
+    }
+
+    @Test("標題把換行和多餘空白壓成單一空格")
+    func collapsesWhitespaceInTitle() {
+        #expect(Agent.title(from: "第一行\n  第二行") == "第一行 第二行")
+        #expect(Agent.title(from: "   ") == "（沒有標題）")
+    }
+
+    @Test("太長的第一句話截短當標題")
+    func truncatesLongTitle() {
+        let title = Agent.title(from: String(repeating: "字", count: 100))
+        #expect(title.count <= 40)
+        #expect(title.hasSuffix("…"))
+    }
+
+    @Test("/new 之後的訊息開在新的一段，舊的還留著")
+    func newCommandStartsAnotherSession() async throws {
+        let clock = StepClock()
+        let store = try await SessionStore(path: ":memory:", now: clock.read)
+        let model = FakeModel(replies: [.text("一"), .text("二")])
+        let agent = makeAgent(model: model, channel: FakeChannel(), store: store)
+        await send(agent, "甲")
+        await send(agent, "/new")
+        clock.advance(60)
+        await send(agent, "乙")
+
+        let recent = try await store.recentSessions(chatID: "1", limit: 10)
+        #expect(recent.map(\.title) == ["乙", "甲"])
+        #expect(await model.requests[1].messages == [.user("乙")])
+    }
+
+    @Test("/new 之後沒傳訊息就不會留下空的對話")
+    func newCommandLeavesNoEmptySession() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let agent = makeAgent(model: FakeModel(replies: []), channel: FakeChannel(), store: store)
+        await send(agent, "/new")
+        #expect(try await store.recentSessions(chatID: "1", limit: 10).isEmpty)
+    }
+
+    @Test("/resume 列出最近的對話，按鈕顯示標題、按下去送出編號")
+    func resumeListsSessions() async throws {
+        // 清單照最後活動時間排序，所以兩段要有先後之分
+        let clock = StepClock()
+        let store = try await SessionStore(path: ":memory:", now: clock.read)
+        let model = FakeModel(replies: [.text("一"), .text("二")])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, store: store)
+        await send(agent, "甲")
+        await send(agent, "/new")
+        clock.advance(60)
+        await send(agent, "乙")
+        await send(agent, "/resume")
+
+        let buttons = try #require(await channel.sentButtons.last)
+        #expect(buttons.map(\.payload) == ["/resume 1", "/resume 2"])
+        // 目前在「乙」這段，清單上要標出來
+        #expect(buttons[0].label.hasPrefix("▶ 乙"))
+        #expect(buttons[1].label.hasPrefix("甲"))
+    }
+
+    @Test("/resume 編號切回舊的對話，上下文跟著回來")
+    func resumeSwitchesBack() async throws {
+        let clock = StepClock()
+        let store = try await SessionStore(path: ":memory:", now: clock.read)
+        let model = FakeModel(replies: [.text("一"), .text("二"), .text("三")])
+        let channel = FakeChannel()
+        let agent = makeAgent(model: model, channel: channel, store: store)
+        await send(agent, "甲")
+        await send(agent, "/new")
+        clock.advance(60)
+        await send(agent, "乙")
+        await send(agent, "/resume 2")
+        await send(agent, "丙")
+
+        #expect(await channel.sentTexts.contains { $0.contains("已切換到：「甲」") })
+        #expect(await model.requests[2].messages == [.user("甲"), .assistant("一"), .user("丙")])
+    }
+
+    @Test("/resume 給不存在的編號會講清楚")
+    func resumeRejectsBadNumber() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let channel = FakeChannel()
+        let agent = makeAgent(model: FakeModel(reply: "一"), channel: channel, store: store)
+        await send(agent, "甲")
+        await send(agent, "/resume 9")
+        #expect(await channel.sentTexts.last?.contains("沒有編號 9") == true)
+    }
+
+    @Test("還沒有任何對話時 /resume 說沒得恢復")
+    func resumeWithoutSessions() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let channel = FakeChannel()
+        let agent = makeAgent(model: FakeModel(replies: []), channel: channel, store: store)
+        await send(agent, "/resume")
+        #expect(await channel.sentTexts == ["還沒有可以恢復的對話。"])
+    }
+
+    @Test("切到已經在的那段會直接講，不重讀")
+    func resumeSameSession() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let channel = FakeChannel()
+        let agent = makeAgent(model: FakeModel(reply: "一"), channel: channel, store: store)
+        await send(agent, "甲")
+        await send(agent, "/resume 1")
+        #expect(await channel.sentTexts.last?.contains("已經在這段了") == true)
+    }
+
+    @Test("別的聊天室的對話不會出現在清單裡")
+    func resumeIsScopedToChat() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let channel = FakeChannel()
+        let agent = makeAgent(
+            model: FakeModel(replies: [.text("一"), .text("二")]), channel: channel, store: store)
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "甲"))
+        await agent.drain()
+        await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "乙"))
+        await agent.drain()
+        await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "/resume"))
+        await agent.drain()
+
+        let buttons = try #require(await channel.sentButtons.last)
+        #expect(buttons.count == 1)
+        #expect(buttons[0].label.contains("乙"))
+    }
+
+    @Test("重啟後接回每個聊天室最近的對話，並通知用戶")
+    func restoresOnStartup() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let first = makeAgent(
+            model: FakeModel(replies: [.text("一"), .text("二")]), channel: FakeChannel(), store: store)
+        await first.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "甲"))
+        await first.drain()
+        await first.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "乙"))
+        await first.drain()
+
+        // 換一個 Agent 代表重新啟動，資料庫是同一個
+        let channel = FakeChannel()
+        let model = FakeModel(replies: [.text("三")])
+        let restarted = makeAgent(model: model, channel: channel, store: store)
+        await restarted.restoreAll()
+
+        #expect(await channel.sentTexts.count == 2)
+        #expect(await channel.sentTexts.allSatisfy { $0.contains("已重新啟動") })
+
+        // 接回來的上下文要能繼續用
+        await restarted.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "丙"))
+        await restarted.drain()
+        #expect(await model.requests[0].messages == [.user("甲"), .assistant("一"), .user("丙")])
+    }
+
+    @Test("沒有舊對話時重啟不發任何訊息")
+    func restoreWithoutHistory() async throws {
+        let store = try await SessionStore(path: ":memory:")
+        let channel = FakeChannel()
+        let agent = makeAgent(model: FakeModel(replies: []), channel: channel, store: store)
+        await agent.restoreAll()
+        #expect(await channel.sent.isEmpty)
     }
 }
