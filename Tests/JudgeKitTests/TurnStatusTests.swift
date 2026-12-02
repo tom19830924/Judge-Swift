@@ -43,8 +43,8 @@ struct TurnStatusTests {
         let status = makeStatus(channel: channel)
         await status.start()
         try await waitUntil { await channel.statuses.count == 1 }
-        await status.record(step: 2, tool: "read_file")
-        await status.record(step: 3, tool: "run_command")
+        await status.record(step: 2, activity: "read_file")
+        await status.record(step: 3, activity: "run_command")
         await status.finish()
 
         #expect(await channel.statuses.count == 1)
@@ -58,7 +58,7 @@ struct TurnStatusTests {
         let status = makeStatus(channel: channel)
         await status.start()
         try await waitUntil { await channel.statuses.count == 1 }
-        await status.record(step: 7, tool: "run_command")
+        await status.record(step: 7, activity: "run_command")
 
         let latest = try #require(await channel.finalStatuses.first)
         #expect(latest.contains("第 7 步"))
@@ -72,7 +72,7 @@ struct TurnStatusTests {
         let status = makeStatus(channel: channel)
         await status.start()
         try await waitUntil { await channel.statuses.count == 1 }
-        await status.record(step: 3, tool: "run_command", detail: "swift test …")
+        await status.record(step: 3, activity: "run_command", detail: "swift test …")
 
         let latest = try #require(await channel.finalStatuses.first)
         #expect(latest.hasSuffix("第 3 步・run_command\nswift test …"))
@@ -82,8 +82,17 @@ struct TurnStatusTests {
     @Test("沒有細節時不會多出空白行")
     func omitsEmptyDetail() async throws {
         let status = makeStatus(channel: FakeChannel())
-        await status.record(step: 2, tool: "ask", detail: "")
+        await status.record(step: 2, activity: "ask", detail: "")
         #expect(await status.text(elapsed: .seconds(5)) == "⏳ 處理中 — 5 秒\n第 2 步・ask")
+    }
+
+    @Test("送出請求給模型時顯示在等回應")
+    func reportsWaitingForModel() async throws {
+        let status = makeStatus(channel: FakeChannel())
+        await status.waitForModel(step: 46)
+        #expect(
+            await status.text(elapsed: .seconds(5))
+                == "⏳ 處理中 — 5 秒\n第 46 步・\(TurnStatus.waitingNote)")
     }
 
     @Test("狀態訊息送出前回報過的工具，會在第一則就帶上")
@@ -92,7 +101,7 @@ struct TurnStatusTests {
         let status = makeStatus(channel: channel, delay: .milliseconds(50))
         await status.start()
         // 還沒到送出的時間就先跑完一個工具
-        await status.record(step: 2, tool: "read_file")
+        await status.record(step: 2, activity: "read_file")
         try await waitUntil { await channel.statuses.count == 1 }
         await status.finish()
 
@@ -148,6 +157,16 @@ struct TurnStatusTests {
     func showsOnlyElapsedBeforeAnyTool() async throws {
         let status = makeStatus(channel: FakeChannel())
         #expect(await status.text(elapsed: .seconds(20)) == "⏳ 處理中 — 20 秒")
+    }
+
+    @Test("換到下一件事時，上一件的細節不會留著")
+    func clearsPreviousDetail() async throws {
+        let status = makeStatus(channel: FakeChannel())
+        await status.record(step: 1, activity: "run_command", detail: "swift test")
+        await status.waitForModel(step: 2)
+        #expect(
+            await status.text(elapsed: .seconds(5))
+                == "⏳ 處理中 — 5 秒\n第 2 步・\(TurnStatus.waitingNote)")
     }
 }
 

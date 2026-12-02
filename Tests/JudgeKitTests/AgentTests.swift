@@ -224,6 +224,34 @@ struct AgentTests {
         try await waitUntil { await channel.finalStatuses.first?.contains("在做什麼") == true }
         await agent.drain()
     }
+
+    @Test("等模型回應時狀態訊息也會說明")
+    func reportsWaitingForModel() async throws {
+        // 模型拖很久，這段期間除了「處理中」之外要看得出在等誰
+        let model = SlowModel(delay: .milliseconds(500))
+        let channel = FakeChannel()
+        let agent = Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            statusDelay: .milliseconds(10), statusTick: .milliseconds(10), logger: .silent
+        ) { "系統提示" }
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "想一下"))
+
+        try await waitUntil {
+            await channel.finalStatuses.first?.contains(TurnStatus.waitingNote) == true
+        }
+        await agent.drain()
+    }
+}
+
+/// 回應前先卡一段時間的模型，用來觀察「等模型回應」期間的狀態訊息
+private struct SlowModel: ModelClient {
+    let model = "slow-model"
+    let delay: Duration
+
+    func complete(_ request: ModelRequest) async throws -> ModelResponse {
+        try await Task.sleep(for: delay)
+        return ModelResponse(text: "想完了", stopReason: .end)
+    }
 }
 
 @Suite("Agent 的工具迴圈")

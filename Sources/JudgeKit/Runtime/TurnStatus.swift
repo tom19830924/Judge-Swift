@@ -7,10 +7,13 @@ import Foundry
 /// 長任務才不會把對話灌爆。
 ///
 /// 時機：推論開始 `delay` 之後才送出第一則，所以短對話完全安靜；
-/// 之後每滿 `tick` 更新一次經過時間，要跑工具時則立刻更新（跑之前就更新，用戶看到的才是
-/// 現在正在跑的那個，跟終端機 log 的時機一致）。
+/// 之後每滿 `tick` 更新一次經過時間，送出請求和要跑工具時則立刻更新（跑之前就更新，
+/// 用戶看到的才是現在正在做的那件事，跟終端機 log 的時機一致）。
 /// 兩個間隔由 ``Agent`` 給，預設值是 ``Agent/statusDelay`` 和 ``Agent/statusTick``。
 actor TurnStatus {
+    /// 等模型回應時顯示的活動名稱。模型卡住時用戶才知道是在等誰。
+    static let waitingNote = "等模型回應"
+
     private let channel: any Channel
     private let chatID: String
     private let started: ContinuousClock.Instant
@@ -20,14 +23,14 @@ actor TurnStatus {
     private let tick: Duration
     /// 送出後才有，之前的更新只記在 ``latest``
     private var message: StatusMessage?
-    /// 最近一次的進度（第幾步、剛跑完什麼），第一則送出時要帶上
+    /// 最近一次的進度（第幾步、正在做什麼），第一則送出時要帶上
     private var latest: Progress?
     private var ticker: Task<Void, Never>?
 
-    /// 目前做到哪：第幾步、正在跑哪個工具、那個工具在處理什麼
+    /// 目前做到哪：第幾步、正在做什麼（工具名稱或「等模型回應」）、處理的對象
     struct Progress: Sendable, Equatable {
         var step: Int
-        var tool: String?
+        var activity: String?
         var detail: String?
     }
 
@@ -55,9 +58,14 @@ actor TurnStatus {
         }
     }
 
+    /// 送出請求給模型了。一般只等幾秒，但模型卡住時這是唯一看得出在等什麼的線索。
+    func waitForModel(step: Int) async {
+        await record(step: step, activity: Self.waitingNote)
+    }
+
     /// 要跑工具了。狀態訊息還沒送出就只記下來，等它送出時一起帶上。
-    func record(step: Int, tool: String?, detail: String? = nil) async {
-        latest = Progress(step: step, tool: tool, detail: detail)
+    func record(step: Int, activity: String?, detail: String? = nil) async {
+        latest = Progress(step: step, activity: activity, detail: detail)
         guard let message else { return }
         await message.update(text(elapsed: elapsed))
     }
@@ -92,15 +100,15 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 處理中 — 3 分鐘」加上一行進度，有細節再加一行。還沒回報過工具就只有第一行。
+    /// 「⏳ 處理中 — 3 分鐘」加上一行進度，有細節再加一行。還沒回報過任何事就只有第一行。
     ///
-    /// 細節自己一行：指令或檔名長度不一，接在工具名後面會把那行撐到換行，
+    /// 細節自己一行：指令或檔名長度不一，接在活動名稱後面會把那行撐到換行，
     /// 分行之後每一行都是固定的形狀。
     func text(elapsed: Duration) -> String {
         var lines = ["⏳ 處理中 — \(Self.elapsedText(elapsed))"]
         if let latest {
             var line = "第 \(latest.step) 步"
-            if let tool = latest.tool { line += "・\(tool)" }
+            if let activity = latest.activity { line += "・\(activity)" }
             lines.append(line)
             if let detail = latest.detail, !detail.isEmpty { lines.append(detail) }
         }

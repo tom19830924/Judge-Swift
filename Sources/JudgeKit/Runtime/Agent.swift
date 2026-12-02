@@ -173,6 +173,8 @@ public actor Agent {
         for step in 1...max(maxSteps, 1) {
             let history = sessions[chatID]?.history ?? []
             log.request(step: step, historyCount: history.count)
+            // 等回應通常只有幾秒，但模型卡住時這是唯一看得出在等什麼的線索
+            await status.waitForModel(step: step)
             let started = ContinuousClock.now
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs))
@@ -204,7 +206,8 @@ public actor Agent {
                 // 跑之前就更新，用戶看到的才是「現在正在跑什麼」。跑完才更新的話，
                 // 久的工具（例如跑測試）整段期間顯示的都是上一個已經結束的工具。
                 await status.record(
-                    step: step, tool: call.name, detail: tools[call.name]?.briefSummary(input: call.input))
+                    step: step, activity: call.name,
+                    detail: tools[call.name]?.briefSummary(input: call.input))
                 results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
