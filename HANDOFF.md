@@ -17,14 +17,25 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 - 對話迴圈 `Agent`：每個聊天室一段進行中的對話、同一聊天室排隊處理、「正在輸入中」、步數上限、
   推論超過 15 秒回報進度（`TurnStatus`）。
 - 對話紀錄 `SessionStore`：一個聊天室多段對話，訊息即時寫入，讀回來會修復成 API 接受的形狀。
-- 指令：`/new`、`/resume`（按鈕或編號）、`/status`，啟動時註冊成 Telegram 的指令選單。
+- 指令：`/new`、`/resume`（按鈕或編號）、`/rename`、`/status`，啟動時註冊成 Telegram 的指令選單。
 - 工具：讀檔、寫檔、改檔、跑指令、ask（Telegram inline 按鈕，只有最新一則問題的按鈕有效）。
 - log 以一輪推論為單位，含時間、步數、token 用量、工具名稱與摘要。
 - 測試 282 個全綠，lint 乾淨。
 
 ## 最後一步做了什麼
 
-今天做了四件事（`49f7bc7`、`52acdc0`、`eb76712`、`478946d`），都跟「用戶看得到什麼」有關。
+### `/rename`（最新）
+
+幫目前這段對話改名。`/rename 名稱` 直接寫進資料庫；`/rename` 不帶參數就請模型取。
+
+取名那次是獨立於對話之外的一次性請求：把 history 壓成純文字逐字稿當素材，
+用專屬的 system prompt 另外發一次，問答都不寫進對話紀錄。理由有兩個——
+Messages API 規定紀錄裡有工具呼叫就一定要附工具定義，而取名這次不該讓模型動工具；
+而且寫進去的話之後每一輪推論都要重送這段問答。代價是這次請求吃不到 prompt cache。
+
+組請求和清理回覆的邏輯都在 `SessionTitle`，`Agent` 只負責流程，純邏輯好測。
+
+在那之前做了四件事（`49f7bc7`、`52acdc0`、`eb76712`、`478946d`），都跟「用戶看得到什麼」有關。
 更早的歷史看 `git log`，這裡只留還需要知道理由的部分。
 
 ### 推論期間回報進度（`478946d`）
@@ -161,8 +172,8 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 | 項目 | 說明 | TS 版參考 |
 | --- | --- | --- |
 | `/model` | 列出可用模型、分頁選單、換模型並寫回 config.json。需要 `ModelClient` 加可選的 `listModels`。 | `src/agent.ts` 的 `showModelMenu` |
-| `/rename` | 幫對話命名，不帶參數就請模型取。注意只送文字、不送工具呼叫。`SessionStore.rename` 已經寫好也測過了，但沒有任何地方呼叫它——只差 `Agent.commands` 加一行和 `runCommand` 加一個分支。 | `src/agent.ts` 的 `rename` |
-| 自動命名 | 目前標題固定是第一則訊息的前 40 字，`/resume` 清單會是一排長得差不多的句子。可以在對話有內容後請模型取個短名。代價是每段對話多一次模型呼叫。用戶傾向「自動取一次，不滿意再用 `/rename` 改」。 | `src/agent.ts` 的 `suggestTitle` |
+| ~~`/rename`~~ | 已完成（`SessionTitle` + `Agent.rename`）。 | — |
+| 自動命名 | 目前標題固定是第一則訊息的前 40 字，`/resume` 清單會是一排長得差不多的句子。可以在對話有內容後請模型取個短名（`SessionTitle.request(for:)` 已經可以直接用）。代價是每段對話多一次模型呼叫。用戶傾向「自動取一次，不滿意再用 `/rename` 改」。 | `src/agent.ts` 的 `suggestTitle` |
 | 互動式 setup | `judge setup <名稱>` 問答式建立代理人資料夾。現在只能手寫 config.json 和 .env。 | `src/setup.ts` |
 
 ### 沒有排進去的

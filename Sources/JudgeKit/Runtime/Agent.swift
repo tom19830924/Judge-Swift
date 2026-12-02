@@ -35,8 +35,6 @@ public actor Agent {
 
     /// /resume 一次列幾段。手機上一列一顆按鈕，太多會刷掉整個畫面。
     public static let resumeListSize = 10
-    /// 標題取第一句話的前幾個字
-    static let titleLength = 40
 
     /// 進行中的一段對話：基本資料加上送給模型的完整上下文
     struct ActiveSession {
@@ -257,7 +255,7 @@ public actor Agent {
     func startSessionIfNeeded(chatID: String, firstText: String) async throws {
         guard sessions[chatID] == nil else { return }
         let info = try await store.createSession(
-            chatID: chatID, title: Self.title(from: firstText), model: model.model)
+            chatID: chatID, title: SessionTitle.from(firstText), model: model.model)
         sessions[chatID] = ActiveSession(info: info, history: [])
     }
 
@@ -284,12 +282,6 @@ public actor Agent {
         ActiveSession(info: info, history: try await store.messages(of: info.id))
     }
 
-    /// 標題取第一句話，空白壓成單一空格，太長就截掉
-    static func title(from text: String) -> String {
-        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        return collapsed.isEmpty ? "（沒有標題）" : collapsed.truncated(max: titleLength)
-    }
-
     /// 回報目前在哪一段、有多少內容
     func describe(_ session: ActiveSession) -> String {
         "「\(session.info.title)」（\(session.history.count) 則訊息）"
@@ -304,6 +296,7 @@ public actor Agent {
     public static let commands: [Command] = [
         Command(name: "new", description: "開新的對話"),
         Command(name: "resume", description: "恢復之前的對話"),
+        Command(name: "rename", description: "幫目前的對話取名稱，不帶名稱就由模型取"),
         Command(name: "status", description: "看目前的模型和對話"),
     ]
 
@@ -317,6 +310,8 @@ public actor Agent {
             try? await channel.send(chatID: chatID, text: "✨ 已開新的對話。之前的對話都還在，打 /resume 可以切回去。")
         case "/resume":
             await resume(chatID: chatID, argument: argument)
+        case "/rename":
+            await rename(chatID: chatID, argument: argument)
         case "/status":
             await showStatus(chatID: chatID)
         default:
@@ -386,6 +381,43 @@ public actor Agent {
         } catch {
             try? await channel.send(chatID: chatID, text: "讀不到這段對話：\(error.readableMessage)")
         }
+    }
+
+    /// 幫目前這段對話改名。帶名稱就直接用，不帶就請模型取。
+    ///
+    /// 請模型那次是獨立於對話之外的一次性請求，問答都不寫進對話紀錄，
+    /// 所以之後的每一輪推論看不到它（理由見 ``SessionTitle/request(for:)``）。
+    func rename(chatID: String, argument: String) async {
+        guard let session = sessions[chatID], !session.history.isEmpty else {
+            try? await channel.send(chatID: chatID, text: "目前沒有對話內容，無法命名。")
+            return
+        }
+
+        var title = SessionTitle.from(argument)
+        if argument.isEmpty {
+            let typing = startTyping(chatID: chatID)
+            defer { typing.cancel() }
+            do {
+                let response = try await model.complete(SessionTitle.request(for: session.history))
+                title = SessionTitle.cleaned(response.text)
+            } catch {
+                try? await channel.send(chatID: chatID, text: "取名失敗：\(error.readableMessage)")
+                return
+            }
+            guard !title.isEmpty else {
+                try? await channel.send(chatID: chatID, text: "模型沒有給出名稱，再試一次，或打 /rename 名稱 自己指定。")
+                return
+            }
+        }
+
+        do {
+            try await store.rename(sessionID: session.info.id, title: title)
+        } catch {
+            try? await channel.send(chatID: chatID, text: "改名失敗：\(error.readableMessage)")
+            return
+        }
+        sessions[chatID]?.info.title = title
+        try? await channel.send(chatID: chatID, text: "已命名為：\(title)")
     }
 
     /// 清單上的時間只到分鐘，年份對挑對話沒幫助
