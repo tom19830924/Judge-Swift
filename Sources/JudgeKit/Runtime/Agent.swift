@@ -239,13 +239,25 @@ public actor Agent {
 
     /// 工具跑起來的環境。問用戶的能力從這裡給出去，工具本身不用認識通訊軟體。
     ///
-    /// 問題和 preamble 併成同一則訊息送出：模型習慣把分析寫在文字裡、只把問句放進工具參數，
-    /// 分開送用戶會先看到一句沒頭沒尾的問題。併在一起按鈕才會跟在完整說明的結尾。
+    /// preamble（模型這一步講的話）和問題分成兩則送：模型習慣把分析寫在文字裡、
+    /// 只把問句放進工具參數，不送的話用戶只會看到一句沒頭沒尾的問題。分開送是因為
+    /// 說明可能很長而單則訊息有長度上限，併在一起會連問題都送不出去；
+    /// 兩則的分層也剛好是「我想了什麼」和「我要問你什麼」。
+    ///
+    /// 帶按鈕的問題一定是最後送出的那則，通訊軟體判斷「只有最新一則問題有效」才不會失準。
     nonisolated func context(chatID: String, preamble: String = "") -> ToolContext {
         let channel = channel
+        let logger = logger
         return ToolContext(chatID: chatID, logger: logger) { text, options in
-            let full = preamble.isEmpty ? text : "\(preamble)\n\n\(text)"
-            try await channel.send(chatID: chatID, text: full, buttons: options.map(ChoiceButton.init))
+            if !preamble.isEmpty {
+                // 說明送不出去不該連問題都問不成，記下來就好
+                do {
+                    try await channel.send(chatID: chatID, text: preamble)
+                } catch {
+                    logger.log(tag: chatID, "送出問題前的說明失敗：\(error.readableMessage)")
+                }
+            }
+            try await channel.send(chatID: chatID, text: text, buttons: options.map(ChoiceButton.init))
         }
     }
 

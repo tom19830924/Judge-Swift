@@ -132,7 +132,7 @@ struct TelegramChannelTests {
         #expect(converter().incoming(from: callback(data: nil)) == nil)
     }
 
-    @Test("按下最新的問題會回報收到，把原訊息改成問題加答案、移除按鈕")
+    @Test("按下最新的問題會回報收到，把原訊息改成只剩按下去的選項、移除按鈕")
     func settlesCallbackQuery() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
         let channel = makeChannel(transport)
@@ -143,7 +143,7 @@ struct TelegramChannelTests {
         #expect(await transport.requests[1].url.path == "/botT/answerCallbackQuery")
         #expect(await transport.requests[2].url.path == "/botT/editMessageText")
         let body = try await transport.requestBody(2)
-        #expect(body["text"] == "要開始嗎？ → 是")
+        #expect(body["text"] == "要開始嗎？\n是")
         #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
     }
 

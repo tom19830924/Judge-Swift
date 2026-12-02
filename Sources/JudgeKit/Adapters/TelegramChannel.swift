@@ -133,19 +133,26 @@ public struct TelegramChannel: Channel {
         else {
             // 過期的按鈕只留下說明，不產生訊息：那句回答已經接不回原本的上下文了
             logger.log(tag: incoming.chatID, "忽略過期按鈕：\(incoming.text)")
-            await mark(message, with: Self.expiredNote)
+            // 接在同一行：這不是用戶的答案，而是這則訊息的下場
+            await mark(message, with: Self.expiredNote, separator: " → ")
             return
         }
-        await mark(message, with: query.data ?? "")
+        // 選項清單塌縮成只剩按下去的那一項，看起來跟原本的按鈕列是連續的
+        await mark(message, with: query.data ?? "", separator: "\n")
         await onMessage(incoming)
     }
 
-    /// 把問題那則改寫成「問題 → 結果」並移除按鈕，避免重複按。失敗不影響訊息本身的處理。
-    func mark(_ message: TelegramMessage, with result: String) async {
+    /// 把問題那則改寫成「問題 + 結果」並移除按鈕，避免重複按。失敗不影響訊息本身的處理。
+    func mark(_ message: TelegramMessage, with result: String, separator: String) async {
         let question = message.text ?? ""
+        let text =
+            switch (question.isEmpty, result.isEmpty) {
+            case (true, _): result
+            case (_, true): question
+            case (false, false): question + separator + result
+            }
         try? await client.editMessageText(
-            chatID: String(message.chat.id), messageID: message.messageID,
-            text: question.isEmpty ? result : "\(question) → \(result)")
+            chatID: String(message.chat.id), messageID: message.messageID, text: text)
     }
 
     /// 把一筆 update 轉成內部訊息；不該處理的（非私訊、不在白名單、沒有文字）回 nil
