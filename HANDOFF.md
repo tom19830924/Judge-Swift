@@ -2,7 +2,7 @@
 
 給下一個接手的代理人／人類看的現況筆記。開發規範看 AGENT.md，專案說明看 README.md。
 
-更新時間：2026-12-02，對應 commit `e6e7709`（步數上限的符號改成 🚧）。
+更新時間：2026-12-02，對應 commit `c3d1abf`（交接文件補上步數上限的設計理由）。
 
 ## 現在到哪了
 
@@ -24,7 +24,17 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
 
 ## 最後一步做了什麼
 
-### 這一輪：以步驟為單位的進度回報（最新）
+### 這一輪：逐行比對 TS 版（最新，只改文件）
+
+之前的路線圖是看文件和印象整理的，這次把 TS 版的 `agent.ts`、`tools.ts`、`store.ts`、
+`profile.ts`、`context.ts`、`memory.ts`、`main.ts`、`prompt.ts`、`models.ts`、`setup.ts`、
+`channels/telegram.ts`、`providers/anthropic-messages.ts` 整份讀完，跟 Swift 這邊對照。
+
+結論：原本的路線圖沒有錯，但漏了八項，其中幾項很小、現在就會咬人。
+全部補進下面的路線圖了（第 1 階段多了三項，另外開了「零碎但真實的缺口」一節）。
+比對出來的差異清單見「跟 TS 版的差異」。
+
+### 以步驟為單位的進度回報
 
 主題是「人在手機上看得出代理人在幹嘛」。改了七次才定案，中間走過一段冤枉路
 （見下面「繞過的路」），最後收斂成以步驟為單位。
@@ -207,6 +217,51 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
   callback_data 上限 64 bytes，所以 ask 的選項最多中文約 21 字；
   清單類按鈕顯示完整標題、送出的是 `/resume 2`。
 
+## 跟 TS 版的差異
+
+2026-12-02 逐行讀完 TS 版全部原始碼後整理的。**不是**所有差異都要補上——
+有些是 Swift 版刻意簡化的，標註在各項裡。沒列出來的部分，兩版行為相同。
+
+### 刻意不一樣的（不用補）
+
+- **judge 資料夾的解析**：TS 版找三層（執行目錄的 `judge.config.json` → `~/.judge/config.json`
+  → 預設 `~/.judge`），Swift 版只認執行位置的 `.judge`，找不到就報錯。簡單且夠用。
+- **ask 的 `endsTurn`**：Swift 版問完就結束這一輪，把球交還給用戶；TS 版是工具同步等用戶按，
+  等待期間整輪卡著。Swift 的做法讓「用戶改用打字回答」自然變成下一輪的輸入，比較乾淨。
+- **按鈕的 callback_data**：TS 版帶索引、選項文字留在記憶體；Swift 版直接把 payload 當
+  callback_data，所以重啟後舊按鈕照樣能用、程式不用存狀態。代價見下面第 6 項。
+
+### 零碎但真實的缺口（HANDOFF 之前沒記到）
+
+1. **取名請求白付快取寫入費**。TS 版在「沒帶工具的一次性請求」時不標 `cache_control`；
+   Swift 的 `AnthropicModel` 一律標。`/rename` 送的是整段逐字稿，等於每次付一次快取寫入
+   卻永遠不會再讀到。修法：`AnthropicModel.complete` 在 `request.tools.isEmpty` 時
+   把 `promptCache` 當成關閉。一行判斷。
+2. **沒有 `/start` 和 `/help`**。Telegram 新對話的第一顆按鈕就是 `/start`，
+   目前會回「不認識的指令」，第一印象很差。TS 版兩個都回指令說明（`helpText()`）。
+   `Agent.commands` 已經是單一事實來源，說明可以直接從它生出來。
+3. **指令解析比 TS 版弱**。Swift 只用空白切、大小寫敏感；TS 用 regex
+   `^\/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+([\s\S]*))?$`，會去掉群組裡的 `@botname`、轉小寫。
+   影響小（私訊不會帶 @），但 `/New` 現在會失敗。
+4. **IDENTITY.md 不存在時沒有預設身分**。TS 版的 `ensureIdentity` 會寫入一份
+   `## 身份 / ## 人格 / ## 規則` 的骨架，之後在對話裡請它自己改；
+   Swift 版讀不到就整段略過，代理人等於沒有身分。
+5. **模型回空內容的處理不同**。TS 版把說明當成 assistant 訊息**寫進對話紀錄**，
+   理由是保持 user / assistant 交替，否則下一則用戶訊息會被併進同一個 user turn，
+   對同一個（可能被婉拒的）請求一直重試；而且會特別辨識 `stop_reason: refusal`。
+   Swift 版只送訊息給用戶、不寫進紀錄。要改的話連同 refusal 的訊息一起處理。
+6. **ask 的選項被 callback_data 綁死**。Swift 把選項文字直接當 callback_data，
+   上限 64 bytes（中文約 21 字）、最多 6 個；TS 版傳索引，所以選項可以 60 字、最多 20 個。
+   這是目前日常最常撞到的限制。要放寬就得在 `TelegramChannel` 記住「按鈕編號 → 選項文字」，
+   等於放棄「重啟後舊按鈕還能用」那個好處，取捨要先問用戶。
+7. **`run_command` 殺不乾淨**。TS 版用 `detached: true` + `kill(-pid)` 終止整個程序群組；
+   Swift 的 Foundation `Process` 不給設程序群組，只能對 bash 本身送訊號，孫程序會變孤兒
+   （`ShellProcess` 的註解有寫，但沒記進路線圖）。做 `/stop` 之前要先解決，
+   否則「中止」只是看起來中止了。可能要用 `posix_spawn` 加 `POSIX_SPAWN_SETPGROUP`。
+8. **`ModelClient` 沒有 `listModels`**。做 `/model` 要先加這個方法（可選），
+   `AnthropicKit` 也要補 `GET /v1/models`（含分頁）。路線圖第 6 階段已經提到，
+   這裡記下它是個協定層的改動，不只是 UI。
+
 ## 路線圖
 
 這份清單是拿 Swift 版跟 TS 版（`~/workspace/Judge`）逐項對照出來的。
@@ -218,6 +273,9 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 | 項目 | 說明 | TS 版參考 |
 | --- | --- | --- |
 | system prompt 補段落 | 目前只有「身分」和「回覆」兩段，少了「## 工具」（講工作目錄在哪、指令沒有 stdin、要用 ask 給按鈕）和「## 關於 IDENTITY.md」（講用戶要改人格時該改哪個檔）。代理人現在不知道自己的工作目錄和 IDENTITY.md 路徑。 | `src/prompt.ts` |
+| `/start`、`/help` | Telegram 新對話的第一顆按鈕就是 `/start`，現在會回「不認識的指令」。說明從 `Agent.commands` 生出來，不要再維護第二份。 | `src/agent.ts` 的 `helpText` |
+| 預設身分 | IDENTITY.md 不存在或空的時候寫入骨架（`## 身份 / ## 人格 / ## 規則`），之後在對話裡請它自己改。現在是整段沒有身分。 | `src/profile.ts` 的 `ensureIdentity` |
+| 取名請求不標快取 | `request.tools` 是空的時候不要標 `cache_control`：那是一次性請求，標了只白付寫入費。一行判斷。 | `src/providers/anthropic-messages.ts` |
 | pid 鎖 | 同一個代理人跑兩個會搶同一個 bot token，Telegram 回 409，而且兩個程式寫同一份 DB。`AgentPaths` 要加 `pid` 路徑，啟動時寫入、結束時清掉；留下來的 pid 檔對應的程式已經不在就直接接手。 | `src/profile.ts` 的 `acquireLock` |
 | ~~指令選單註冊~~ | 已完成（`Agent.commands` + `Channel.setCommands`）。 | — |
 
@@ -243,8 +301,11 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 | 項目 | 說明 | TS 版參考 |
 | --- | --- | --- |
 | `/stop` | 中止目前這輪（推論 + 正在跑的指令），丟掉排隊中的訊息。不排隊，要馬上處理，否則得等這輪做完。中止後在上下文留一則系統備註，否則模型下一輪會接著做。 | `src/agent.ts` 的 `stop`、`STOPPED_NOTE` |
+| 子程序殺得乾淨 | `/stop` 的前置。Foundation 的 `Process` 不給設程序群組，現在只對 bash 送訊號，孫程序會變孤兒。可能要改用 `posix_spawn` + `POSIX_SPAWN_SETPGROUP` 再 `kill(-pid)`。 | `src/tools.ts` 的 `signalGroup` |
 | 新訊息中止重推 | 模型還在想時收到新訊息就中止它，合併後重新推論，只回一次。現在得排隊等完。 | `src/agent.ts` 的 `think` |
-| 訊息批次合併 | 連打三則訊息應該一起回，不是回三次。 | `src/agent.ts` 的 `waiting` |
+| 訊息批次合併 | 連打三則訊息應該一起回，不是回三次。工具執行期間傳來的訊息也要在下一次推論前併進去，不用等整輪做完。 | `src/agent.ts` 的 `waiting`、`takeWaiting` |
+| 空回應寫進紀錄 | 模型回空內容時，TS 版把說明當 assistant 訊息寫進紀錄，維持 user / assistant 交替，否則下一則訊息會併進同一個 user turn，對同一個被婉拒的請求一直重試。順便辨識 `stop_reason: refusal`。 | `src/agent.ts` 的 `emptyResponseNote` |
+| 指令解析對齊 | 用 regex 解析：去掉群組裡的 `@botname`、名稱轉小寫。現在 `/New` 會失敗。 | `src/agent.ts` 的 `parseCommand` |
 | ~~heartbeat~~ | 已完成，而且比 TS 版多了步數（`TurnStatus`）。 | — |
 
 這階段需要 `Tool.run` 能被取消。Swift 的 Task cancellation 天生支援，
@@ -266,7 +327,7 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 
 | 項目 | 說明 | TS 版參考 |
 | --- | --- | --- |
-| 凍結 system prompt | 一段對話固定用同一份 prompt，存進 DB。現在每次推論都重讀 IDENTITY.md，改一次就打斷 prompt cache，整段上下文要重新寫入。有了記憶之後更嚴重（記一條就失效一次）。 | `src/agent.ts` 的 `frozenPrompt` |
+| 凍結 system prompt | 一段對話固定用同一份 prompt，存進 DB。現在每次推論都重讀 IDENTITY.md，改一次就打斷 prompt cache，整段上下文要重新寫入。有了記憶之後更嚴重（記一條就失效一次）。DB 要加 TS 版那張依內容去重的 `prompts` 表，`sessions` 指過去。 | `src/agent.ts` 的 `frozenPrompt`、`src/store.ts` |
 | 凍結工具清單 | 同理。合併策略：還在的照原順序、用目前的定義，移除的拿掉，新增的接最後。 | `src/agent.ts` 的 `mergeTools` |
 | `/reload_prompt` | 凍結之後需要一個手動更新的出口。 | `src/agent.ts` 的 `reloadPrompt` |
 | 快取 TTL auto 分層 | session 從 5m 開始，遇到第一次超過 5 分鐘的暫停就升級成 1h。只對「已經證明會被中斷」的對話付溢價。官方數據約降 40% 快取寫入費用，實作只是請求組裝時多一個判斷。 | `docs/prompt-cache-ttl.md` 第 5 節 |
@@ -278,18 +339,22 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 
 | 項目 | 說明 | TS 版參考 |
 | --- | --- | --- |
-| `/model` | 列出可用模型、分頁選單、換模型並寫回 config.json。需要 `ModelClient` 加可選的 `listModels`。 | `src/agent.ts` 的 `showModelMenu` |
+| `/model` | 列出可用模型、分頁選單、換模型並寫回 config.json。需要 `ModelClient` 加可選的 `listModels`（協定層的改動），`AnthropicKit` 補 `GET /v1/models`（含分頁），再加一個依廠商前綴分組的純邏輯型別。 | `src/agent.ts` 的 `showModelMenu`、`src/models.ts` |
 | ~~`/rename`~~ | 已完成（`SessionTitle` + `Agent.rename`）。 | — |
 | 自動命名 | 目前標題固定是第一則訊息的前 40 字，`/resume` 清單會是一排長得差不多的句子。可以在對話有內容後請模型取個短名（`SessionTitle.request(for:)` 已經可以直接用）。代價是每段對話多一次模型呼叫。用戶傾向「自動取一次，不滿意再用 `/rename` 改」。 | `src/agent.ts` 的 `suggestTitle` |
 | 互動式 setup | `judge setup <名稱>` 問答式建立代理人資料夾。現在只能手寫 config.json 和 .env。 | `src/setup.ts` |
 
 ### 沒有排進去的
 
+- **ask 的選項放寬**：現在選項文字直接當 callback_data，所以最多 6 個、每個 64 bytes
+  （中文約 21 字）。要放寬就得在 `TelegramChannel` 記住「按鈕編號 → 選項文字」，
+  等於放棄「重啟後舊按鈕還能用、程式不用存狀態」那個好處。是取捨不是缺陷，動手前先問用戶。
 - **串流回應**：首字要等整個回應產生完。要改 `ModelClient` 協定和 SDK，影響面大，
   目前沒有強烈需求。
 - **寫檔、跑指令的核准**：目前全部直接執行。等第 4 階段的 `requestApproval` 做好之後
   才有基礎，但要不要開預設值得再討論（會很吵）。
 - **上下文壓縮／摘要**：等第 2 階段做完、確定光靠警告不夠再說。
+- **多層 judge 資料夾解析**：見「跟 TS 版的差異」，刻意簡化，不打算補。
 
 ## 開工前
 
