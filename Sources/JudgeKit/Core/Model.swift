@@ -105,9 +105,10 @@ public struct Usage: Sendable, Hashable {
     public var uncachedTokens: Int { inputTokens - cacheReadTokens + outputTokens }
 
     /// 寫進 log 的用量欄位。數字靠右補到固定寬度，連續幾步的 log 才會垂直對齊。
+    /// 最後補上「新」，免得還要自己把輸入扣掉快取再加輸出。
     public var summary: String {
         "輸入 \("\(inputTokens)".paddedLeft(to: 6))  快取 \("\(cacheReadTokens)".paddedLeft(to: 6))"
-            + "  輸出 \("\(outputTokens)".paddedLeft(to: 5))"
+            + "  輸出 \("\(outputTokens)".paddedLeft(to: 5))  新 \("\(uncachedTokens)".paddedLeft(to: 6))"
     }
 }
 

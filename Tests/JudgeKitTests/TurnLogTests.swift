@@ -43,7 +43,7 @@ struct TurnLogTests {
         TurnLog(logger: box.logger, chatID: "42").response(
             step: 1, elapsed: .milliseconds(2400),
             usage: Usage(inputTokens: 1769, outputTokens: 141, cacheReadTokens: 1657))
-        #expect(box.lines == ["[42] ← 步驟  1  回應    2.4s  輸入   1769  快取   1657  輸出   141"])
+        #expect(box.lines == ["[42] ← 步驟  1  回應    2.4s  輸入   1769  快取   1657  輸出   141  新    253"])
     }
 
     @Test("沒有用量時就不顯示那幾欄")

@@ -57,16 +57,18 @@ struct MessageTests {
 
 @Suite("用量文字")
 struct UsageTextTests {
-    @Test("輸入、快取、輸出的數字靠右對齊")
+    @Test("輸入、快取、輸出、新的數字靠右對齊")
     func formatsUsage() {
         let usage = Usage(
             inputTokens: 108_798, outputTokens: 229, cacheWriteTokens: 340, cacheReadTokens: 108_456)
-        #expect(usage.summary == "輸入 108798  快取 108456  輸出   229")
+        #expect(usage.summary == "輸入 108798  快取 108456  輸出   229  新    571")
     }
 
     @Test("位數少的補空格，欄位寬度一致")
     func padsShortNumbers() {
-        #expect(Usage(inputTokens: 100, outputTokens: 20).summary == "輸入    100  快取      0  輸出    20")
+        #expect(
+            Usage(inputTokens: 100, outputTokens: 20).summary
+                == "輸入    100  快取      0  輸出    20  新    120")
     }
 
     @Test("完全沒命中快取時，新 = 輸入 + 輸出")
