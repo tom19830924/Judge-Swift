@@ -56,16 +56,33 @@ actor TurnStatus {
         await refresh()
     }
 
-    /// 收工：改成完成或出錯的樣子留著，用戶才看得出這趟花了多久
-    func finish(error: String? = nil) async {
+    /// 這一輪怎麼收尾的，決定狀態訊息最後長什麼樣
+    enum Outcome: Sendable, Equatable {
+        /// 模型講完話，正常結束
+        case done
+        /// 撞到步數上限，沒做完就停了
+        case limited
+        case failed(String)
+
+        var headline: String {
+            switch self {
+            case .done: return "✅ 完成"
+            case .limited: return "⏸ 已達步數上限"
+            case .failed: return "⚠️ 出錯了"
+            }
+        }
+    }
+
+    /// 收工：改成結果的樣子留著，用戶才看得出這趟做了多少、花了多久
+    func finish(_ outcome: Outcome = .done) async {
         ticker?.cancel()
         ticker = nil
         guard let message else { return }
         self.message = nil
-        let summary = ["\(step) 步", Self.elapsedText(elapsed)].joined(separator: Self.separator)
-        await message.update(
-            error.map { "⚠️ 出錯了\(Self.separator)\(summary)\n\($0.firstLine(max: 80))" }
-                ?? "✅ 完成\(Self.separator)\(summary)")
+        var line = ([outcome.headline, "\(step) 步", Self.elapsedText(elapsed)])
+            .joined(separator: Self.separator)
+        if case .failed(let reason) = outcome { line += "\n" + reason.firstLine(max: 80) }
+        await message.update(line)
     }
 
     private var elapsed: Duration { .now - started }

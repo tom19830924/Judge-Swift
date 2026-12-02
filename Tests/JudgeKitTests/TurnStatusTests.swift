@@ -66,6 +66,17 @@ struct TurnStatusTests {
         await status.finish()
     }
 
+    @Test("撞到步數上限時講清楚，不會假裝做完了")
+    func marksLimit() async throws {
+        let channel = FakeChannel()
+        let status = makeStatus(channel: channel)
+        await status.start()
+        await status.record(step: 3)
+        await status.finish(.limited)
+
+        #expect(await channel.finalStatuses.first == "⏸ 已達步數上限 · 3 步 · 經過 0 秒")
+    }
+
     @Test("做完之後改成完成，留下這趟花了多久")
     func marksCompletion() async throws {
         let channel = FakeChannel()
@@ -94,7 +105,7 @@ struct TurnStatusTests {
         let status = makeStatus(channel: channel)
         await status.start()
         await status.record(step: 1)
-        await status.finish(error: "連不上模型")
+        await status.finish(.failed("連不上模型"))
 
         let latest = try #require(await channel.finalStatuses.first)
         #expect(latest.hasPrefix("⚠️ 出錯了"))

@@ -33,6 +33,9 @@ public actor Agent {
     /// /resume 一次列幾段。手機上一列一顆按鈕，太多會刷掉整個畫面。
     public static let resumeListSize = 10
 
+    /// 撞到步數上限時，那顆按鈕送出的字。等同用戶自己打，所以不需要額外的指令。
+    public static let continueWord = "繼續"
+
     /// 進行中的一段對話：基本資料加上送給模型的完整上下文
     struct ActiveSession {
         var info: SessionInfo
@@ -137,15 +140,16 @@ public actor Agent {
         do {
             try await startSessionIfNeeded(chatID: chatID, firstText: text)
             try await append(.user(text), chatID: chatID)
-            try await runTurn(chatID: chatID, log: turnLog, status: status, stats: &stats)
-            await status.finish()
+            let outcome = try await runTurn(
+                chatID: chatID, log: turnLog, status: status, stats: &stats)
+            await status.finish(outcome)
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started, newTokens: stats.newTokens)
         } catch {
             // 已經寫進資料庫的部分留著，但記憶體裡的上下文可能停在半截的工具呼叫上，
             // 補成「中斷」才不會讓下一則訊息被 API 拒絕
             repairHistory(chatID: chatID)
-            await status.finish(error: error.readableMessage)
+            await status.finish(.failed(error.readableMessage))
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started,
                 error: error.readableMessage)
@@ -162,9 +166,10 @@ public actor Agent {
 
     /// 一則用戶訊息的處理過程：問模型，模型要用工具就執行再問，直到它給出最終回覆。
     /// 中間的過程只留在對話紀錄裡，只有最後的文字會送給用戶。
+    /// 回傳怎麼收尾的，狀態訊息才能把「做完了」和「步數用完了」分開講。
     func runTurn(
         chatID: String, log: TurnLog, status: TurnStatus, stats: inout TurnStats
-    ) async throws {
+    ) async throws -> TurnStatus.Outcome {
         for step in 1...max(maxSteps, 1) {
             let history = sessions[chatID]?.history ?? []
             log.request(step: step, historyCount: history.count)
@@ -182,7 +187,7 @@ public actor Agent {
                 // 沒工具可跑也沒話可說。這種內容不留進對話，否則下一輪會送出空訊息被 API 拒絕
                 try await channel.send(
                     chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
-                return
+                return .done
             }
             try await append(
                 Message(role: .assistant, content: response.content), chatID: chatID,
@@ -191,7 +196,7 @@ public actor Agent {
             guard !calls.isEmpty else {
                 // 講完話、沒有要用工具，這一輪就結束
                 try await channel.send(chatID: chatID, text: reply)
-                return
+                return .done
             }
 
             // 每個呼叫都要有對應的結果，API 才會接受下一次請求
@@ -205,11 +210,14 @@ public actor Agent {
 
             // 終止型工具（例如 ask）已經把球交還給用戶，繼續追問模型只會讓它自言自語。
             // 結果補完整才收工，下一則訊息才接得上。
-            if endsTurn { return }
+            if endsTurn { return .done }
         }
 
+        // 按鈕送出的就是「繼續」兩個字，等同用戶自己打，模型從上下文接著做
         try await channel.send(
-            chatID: chatID, text: "已達單則訊息的步數上限（\(maxSteps)），先停在這裡。回覆「繼續」可以接著做。")
+            chatID: chatID, text: "已達單則訊息的步數上限（\(maxSteps)），先停在這裡。",
+            buttons: [ChoiceButton(Self.continueWord)])
+        return .limited
     }
 
     /// 執行一個工具。失敗不中斷整輪：把錯誤訊息回給模型，讓它換個做法。

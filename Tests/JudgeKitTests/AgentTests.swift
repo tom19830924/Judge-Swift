@@ -324,6 +324,8 @@ struct AgentToolLoopTests {
 
         #expect(await model.requests.count == 3)
         #expect(await channel.sentTexts[0].contains("步數上限（3）"))
+        // 附一顆按鈕，不用自己打「繼續」
+        #expect(await channel.sentButtonLabels[0] == [Agent.continueWord])
     }
 
     @Test("工具跑到一半模型出錯，做過的事留著，下一則訊息接得上")
