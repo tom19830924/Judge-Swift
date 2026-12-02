@@ -85,10 +85,11 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 處理中 — 步驟 3 — 2 分鐘」。還沒送出第一次請求時中間那段是「推論開始」。
+    /// 「⏳ 處理中 — 步驟 3 — 2 分鐘」。
+    /// 還沒送出第一次請求時只有「⏳ 處理中 — 推論開始」：那一刻必定是 0 秒，寫出來是廢話。
     func text(elapsed: Duration) -> String {
-        let activity = step.map { "步驟 \($0)" } ?? Self.startNote
-        return "⏳ 處理中 — \(activity) — \(Self.elapsedText(elapsed))"
+        guard let step else { return "⏳ 處理中 — \(Self.startNote)" }
+        return "⏳ 處理中 — 步驟 \(step) — \(Self.elapsedText(elapsed))"
     }
 
     /// 不足一分鐘顯示秒數，之後只講分鐘：長任務看秒數沒有意義，反而難讀

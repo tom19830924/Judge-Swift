@@ -105,7 +105,8 @@ struct TurnStatusTests {
     @Test("處理中的文字是「狀態 — 做到哪 — 多久」三段")
     func formatsStatusText() async throws {
         let status = makeStatus(channel: FakeChannel())
-        #expect(await status.text(elapsed: .seconds(20)) == "⏳ 處理中 — 推論開始 — 20 秒")
+        // 還沒送出第一次請求時不寫時間：那一刻必定是 0 秒
+        #expect(await status.text(elapsed: .seconds(20)) == "⏳ 處理中 — 推論開始")
         await status.record(step: 3)
         #expect(await status.text(elapsed: .seconds(125)) == "⏳ 處理中 — 步驟 3 — 2 分鐘")
     }
