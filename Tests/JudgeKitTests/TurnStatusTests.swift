@@ -25,7 +25,7 @@ struct TurnStatusTests {
 
         await status.record(step: 1)
         #expect(await channel.statuses.count == 1)
-        #expect(await channel.statuses.first?.first == "⏳ 步驟 1")
+        #expect(await channel.statuses.first?.first == "⏳ 開始 · 步驟 1")
         await status.finish()
     }
 
@@ -121,11 +121,11 @@ struct TurnStatusTests {
         #expect(TurnStatus.elapsedText(.seconds(185)) == "經過 185 秒")
     }
 
-    @Test("還沒過一秒就不寫時間，之後才加上去")
+    @Test("還沒過一秒就改講「開始」，之後才換成經過時間")
     func omitsZeroSeconds() async throws {
         let status = makeStatus(channel: FakeChannel())
         await status.record(step: 1)
-        #expect(await status.text(elapsed: .milliseconds(300)) == "⏳ 步驟 1")
+        #expect(await status.text(elapsed: .milliseconds(300)) == "⏳ 開始 · 步驟 1")
         #expect(await status.text(elapsed: .seconds(125)) == "⏳ 步驟 1 · 經過 125 秒")
     }
 }

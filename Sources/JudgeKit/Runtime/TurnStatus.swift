@@ -85,12 +85,12 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 步驟 3 · 經過 125 秒」。
-    /// 還沒過一秒就不寫時間：第一步必定是 0 秒，寫出來是廢話。
+    /// 「⏳ 步驟 3 · 經過 125 秒」。還沒過一秒就改講「開始」：
+    /// 那一刻必定是 0 秒，寫出來是廢話，但留個字樣才看得出訊息已經送到。
     func text(elapsed: Duration) -> String {
-        let head = "⏳ 步驟 \(step)"
-        guard elapsed.components.seconds > 0 else { return head }
-        return head + Self.separator + Self.elapsedText(elapsed)
+        let step = "步驟 \(step)"
+        guard elapsed.components.seconds > 0 else { return "⏳ 開始" + Self.separator + step }
+        return "⏳ " + step + Self.separator + Self.elapsedText(elapsed)
     }
 
     /// 一律顯示秒數。不換成分鐘有兩個理由：長任務看得出還在前進；
