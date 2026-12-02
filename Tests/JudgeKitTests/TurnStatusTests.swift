@@ -15,14 +15,17 @@ struct TurnStatusTests {
         TurnStatus(channel: channel, chatID: "1", started: started, tick: tick, logger: .silent)
     }
 
-    @Test("推論一開始就送出狀態訊息")
-    func sendsStatusImmediately() async throws {
+    @Test("第一次送出請求時才送狀態訊息，而且不寫時間")
+    func sendsStatusOnFirstStep() async throws {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
+        // 還沒送出請求之前不打擾用戶
+        #expect(await channel.statuses.isEmpty)
+
+        await status.record(step: 1)
         #expect(await channel.statuses.count == 1)
-        // 還沒送出第一次請求，中間那段講「推論開始」
-        #expect(await channel.statuses.first?.first?.contains(TurnStatus.startNote) == true)
+        #expect(await channel.statuses.first?.first == "⏳ 處理中 — 步驟 1")
         await status.finish()
     }
 
@@ -31,6 +34,7 @@ struct TurnStatusTests {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
+        await status.record(step: 1)
         await status.record(step: 2)
         await status.record(step: 3)
         await status.finish()
@@ -45,6 +49,7 @@ struct TurnStatusTests {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
+        await status.record(step: 1)
         await status.record(step: 7)
 
         #expect(await channel.finalStatuses.first?.contains("步驟 7") == true)
@@ -56,6 +61,7 @@ struct TurnStatusTests {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
+        await status.record(step: 1)
         try await waitUntil { await channel.statuses.first?.count ?? 0 >= 3 }
         await status.finish()
     }
@@ -65,10 +71,20 @@ struct TurnStatusTests {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
+        await status.record(step: 1)
         await status.finish()
 
         let latest = try #require(await channel.finalStatuses.first)
         #expect(latest.hasPrefix("✅ 完成 — \(TurnStatus.finishNote) — "))
+    }
+
+    @Test("一步都還沒跑就結束時，不留下任何狀態訊息")
+    func staysSilentWithoutAnyStep() async throws {
+        let channel = FakeChannel()
+        let status = makeStatus(channel: channel)
+        await status.start()
+        await status.finish()
+        #expect(await channel.statuses.isEmpty)
     }
 
     @Test("出錯時改成出錯，不會留下永遠在處理中的訊息")
@@ -76,6 +92,7 @@ struct TurnStatusTests {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
+        await status.record(step: 1)
         await status.finish(error: "連不上模型")
 
         let latest = try #require(await channel.finalStatuses.first)
@@ -89,6 +106,7 @@ struct TurnStatusTests {
         let status = TurnStatus(
             channel: channel, chatID: "1", tick: .milliseconds(10), logger: .silent)
         await status.start()
+        await status.record(step: 1)
         await status.record(step: 2)
         // 送不出去也要能正常收工，不會卡住或爆掉
         await status.finish()
@@ -102,13 +120,12 @@ struct TurnStatusTests {
         #expect(TurnStatus.elapsedText(.seconds(185)) == "185 秒")
     }
 
-    @Test("處理中的文字是「狀態 — 做到哪 — 多久」三段")
-    func formatsStatusText() async throws {
+    @Test("還沒過一秒就不寫時間，之後才加上去")
+    func omitsZeroSeconds() async throws {
         let status = makeStatus(channel: FakeChannel())
-        // 還沒送出第一次請求時不寫時間：那一刻必定是 0 秒
-        #expect(await status.text(elapsed: .seconds(20)) == "⏳ 處理中 — 推論開始")
-        await status.record(step: 3)
-        #expect(await status.text(elapsed: .seconds(125)) == "⏳ 處理中 — 步驟 3 — 125 秒")
+        await status.record(step: 1)
+        #expect(await status.text(elapsed: .milliseconds(300)) == "⏳ 處理中 — 步驟 1")
+        #expect(await status.text(elapsed: .seconds(125)) == "⏳ 處理中 — 步驟 1 — 125 秒")
     }
 }
 

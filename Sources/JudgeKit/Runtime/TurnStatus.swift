@@ -6,13 +6,11 @@ import Foundry
 /// 只有「正在輸入中」的話，跑十幾步的任務看起來跟當機一樣。改寫同一則訊息而不是每次送新的，
 /// 長任務才不會把對話灌爆。
 ///
-/// 時機：推論一開始就送出，所以用戶立刻知道訊息收到了；之後每步送出請求時更新一次。
+/// 時機：送出第一次請求時就送出狀態訊息，之後每步更新一次。
 /// 實測真正久的是等模型回應（工具大多一秒內就跑完），所以進度以「第幾步」為單位，
 /// 不報工具細節。沒有新動作時每滿 `tick` 更新一次經過時間，證明還活著。
 /// 間隔由 ``Agent`` 給，預設值是 ``Agent/statusTick``。
 actor TurnStatus {
-    /// 還沒送出第一次請求時顯示的狀態
-    static let startNote = "推論開始"
     /// 收工時接在「✅ 完成」後面的字
     static let finishNote = "推論結束"
 
@@ -22,10 +20,10 @@ actor TurnStatus {
     private let logger: Logger
     /// 沒有新動作時多久更新一次經過時間。測試會調短，正式用預設值。
     private let tick: Duration
-    /// 送出後才有，之前的更新只記在 ``step``
+    /// 第一次 ``record(step:)`` 之後才有
     private var message: StatusMessage?
-    /// 目前做到第幾步。還沒送出第一次請求時是 nil。
-    private var step: Int?
+    /// 目前做到第幾步
+    private var step = 0
     private var ticker: Task<Void, Never>?
 
     init(
@@ -39,9 +37,9 @@ actor TurnStatus {
         self.logger = logger
     }
 
-    /// 送出狀態訊息並開始計時，之後定期更新經過時間
-    func start() async {
-        await show()
+    /// 開始定期更新經過時間。狀態訊息要等第一次請求送出才出現——
+    /// 在那之前只隔了幾次資料庫寫入，先送一則「推論開始」會立刻被蓋掉，等於沒顯示過。
+    func start() {
         ticker = Task { [weak self, tick] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: tick) } catch { return }
@@ -53,6 +51,7 @@ actor TurnStatus {
     /// 送出請求給模型了。卡住的多半是這一段，所以每步都更新。
     func record(step: Int) async {
         self.step = step
+        guard message != nil else { return await show() }
         await refresh()
     }
 
@@ -85,11 +84,12 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 處理中 — 步驟 3 — 2 分鐘」。
-    /// 還沒送出第一次請求時只有「⏳ 處理中 — 推論開始」：那一刻必定是 0 秒，寫出來是廢話。
+    /// 「⏳ 處理中 — 步驟 3 — 125 秒」。
+    /// 還沒過一秒就不寫時間：第一步必定是 0 秒，寫出來是廢話。
     func text(elapsed: Duration) -> String {
-        guard let step else { return "⏳ 處理中 — \(Self.startNote)" }
-        return "⏳ 處理中 — 步驟 \(step) — \(Self.elapsedText(elapsed))"
+        let head = "⏳ 處理中 — 步驟 \(step)"
+        let seconds = Int(elapsed.components.seconds)
+        return seconds > 0 ? head + " — \(Self.elapsedText(elapsed))" : head
     }
 
     /// 一律顯示秒數。不換成分鐘有兩個理由：長任務看得出還在前進；
