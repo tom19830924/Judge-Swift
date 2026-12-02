@@ -66,6 +66,26 @@ struct TurnStatusTests {
         await status.finish()
     }
 
+    @Test("工具的細節自己一行，接在工具名下面")
+    func showsToolDetailOnItsOwnLine() async throws {
+        let channel = FakeChannel()
+        let status = makeStatus(channel: channel)
+        await status.start()
+        try await waitUntil { await channel.statuses.count == 1 }
+        await status.record(step: 3, tool: "run_command", detail: "swift test …")
+
+        let latest = try #require(await channel.finalStatuses.first)
+        #expect(latest.hasSuffix("第 3 步・run_command\nswift test …"))
+        await status.finish()
+    }
+
+    @Test("沒有細節時不會多出空白行")
+    func omitsEmptyDetail() async throws {
+        let status = makeStatus(channel: FakeChannel())
+        await status.record(step: 2, tool: "ask", detail: "")
+        #expect(await status.text(elapsed: .seconds(5)) == "⏳ 處理中 — 5 秒\n第 2 步・ask")
+    }
+
     @Test("狀態訊息送出前回報過的工具，會在第一則就帶上")
     func carriesProgressRecordedBeforeFirstSend() async throws {
         let channel = FakeChannel()

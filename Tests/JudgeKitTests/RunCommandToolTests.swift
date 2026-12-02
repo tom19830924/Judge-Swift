@@ -111,6 +111,26 @@ struct RunCommandToolTests {
         #expect(tool.summary(input: [:]) == nil)
     }
 
+    @Test("手機上的摘要只留指令、子命令和檔案")
+    func briefSummaryKeepsSkeleton() {
+        #expect(RunCommandTool.brief("swift build 2>&1 | tail -3") == "swift build …")
+        #expect(RunCommandTool.brief("git commit -m \"標題\"") == "git commit")
+        #expect(RunCommandTool.brief("cat AGENT.md") == "cat AGENT.md")
+        #expect(RunCommandTool.brief("sed -n 1,60p HANDOFF.md") == "sed HANDOFF.md")
+        #expect(RunCommandTool.brief("grep -rn \"x\" Sources/") == "grep Sources/")
+        #expect(RunCommandTool.brief("ls") == "ls")
+    }
+
+    @Test("手機上的摘要不受換行和超長指令影響")
+    func briefSummaryStaysShort() {
+        let long = "echo " + String(repeating: "a", count: 200)
+        #expect(RunCommandTool.brief(long).count <= RunCommandTool.briefWidth)
+        // 多行指令只講第一行，省略號表示後面還有
+        #expect(RunCommandTool.brief("swift test\nswift build") == "swift test …")
+        #expect(makeTool().briefSummary(input: [:]) == nil)
+        #expect(makeTool().briefSummary(input: ["command": "swift test 2>&1"]) == "swift test")
+    }
+
     @Test("說明裡寫出逾時的預設值和上限")
     func describesTimeouts() {
         let spec = makeTool().spec

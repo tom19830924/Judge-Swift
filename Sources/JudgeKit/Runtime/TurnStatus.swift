@@ -24,10 +24,11 @@ actor TurnStatus {
     private var latest: Progress?
     private var ticker: Task<Void, Never>?
 
-    /// 目前做到哪：第幾步、正在跑哪個工具
+    /// 目前做到哪：第幾步、正在跑哪個工具、那個工具在處理什麼
     struct Progress: Sendable, Equatable {
         var step: Int
         var tool: String?
+        var detail: String?
     }
 
     init(
@@ -55,8 +56,8 @@ actor TurnStatus {
     }
 
     /// 要跑工具了。狀態訊息還沒送出就只記下來，等它送出時一起帶上。
-    func record(step: Int, tool: String?) async {
-        latest = Progress(step: step, tool: tool)
+    func record(step: Int, tool: String?, detail: String? = nil) async {
+        latest = Progress(step: step, tool: tool, detail: detail)
         guard let message else { return }
         await message.update(text(elapsed: elapsed))
     }
@@ -91,14 +92,19 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 處理中 — 3 分鐘」加上一行進度。還沒回報過工具就只有第一行。
+    /// 「⏳ 處理中 — 3 分鐘」加上一行進度，有細節再加一行。還沒回報過工具就只有第一行。
+    ///
+    /// 細節自己一行：指令或檔名長度不一，接在工具名後面會把那行撐到換行，
+    /// 分行之後每一行都是固定的形狀。
     func text(elapsed: Duration) -> String {
-        var line = "⏳ 處理中 — \(Self.elapsedText(elapsed))"
+        var lines = ["⏳ 處理中 — \(Self.elapsedText(elapsed))"]
         if let latest {
-            line += "\n第 \(latest.step) 步"
+            var line = "第 \(latest.step) 步"
             if let tool = latest.tool { line += "・\(tool)" }
+            lines.append(line)
+            if let detail = latest.detail, !detail.isEmpty { lines.append(detail) }
         }
-        return line
+        return lines.joined(separator: "\n")
     }
 
     /// 不足一分鐘顯示秒數，之後只講分鐘：長任務看秒數沒有意義，反而難讀

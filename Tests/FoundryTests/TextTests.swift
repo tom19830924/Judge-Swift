@@ -58,4 +58,34 @@ struct TextTests {
         #expect("123456".paddedLeft(to: 5) == "123456")
         #expect("123456".paddedRight(to: 5) == "123456")
     }
+
+    @Test("裸詞排除選項和引號字串")
+    func identifiesBareWords() {
+        #expect("build".isBareWord)
+        #expect("Sources/".isBareWord)
+        #expect("-rn".isBareWord == false)
+        #expect("\"標題\"".isBareWord == false)
+        #expect("'x'".isBareWord == false)
+        #expect("$HOME".isBareWord == false)
+        #expect("".isBareWord == false)
+    }
+
+    @Test("含斜線或副檔名才算路徑")
+    func identifiesPaths() {
+        #expect("Sources/".looksLikePath)
+        #expect("AGENT.md".looksLikePath)
+        #expect("a/b.swift".looksLikePath)
+        #expect("build".looksLikePath == false)
+        // 開頭的點是當前目錄，不是副檔名
+        #expect(".".looksLikePath == false)
+        #expect("..".looksLikePath == false)
+    }
+
+    @Test("路徑只留最後一段")
+    func takesLastPathSegment() {
+        #expect("Sources/JudgeKit/Runtime/Agent.swift".lastPathSegment == "Agent.swift")
+        #expect("AGENT.md".lastPathSegment == "AGENT.md")
+        #expect("Sources/Tools/".lastPathSegment == "Tools")
+        #expect("".lastPathSegment == "")
+    }
 }

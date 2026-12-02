@@ -51,4 +51,24 @@ extension String {
             String(characters[start..<Swift.min(start + max, characters.count)])
         }
     }
+
+    /// 指令列裡「單純的一個詞」：不是選項、也不是引號字串的碎片。
+    /// 用來從指令中挑出子命令和檔名。
+    public var isBareWord: Bool {
+        guard let first else { return false }
+        return first != "-" && !contains("\"") && !contains("'") && !contains("$")
+    }
+
+    /// 看起來像檔案或路徑：含斜線，或含點而且點不在開頭（排除 `.` 和 `..`）
+    public var looksLikePath: Bool {
+        if contains("/") { return true }
+        guard let index = firstIndex(of: "."), index != startIndex else { return false }
+        return true
+    }
+
+    /// 路徑的最後一段，也就是檔名。結尾的斜線會先去掉。
+    public var lastPathSegment: String {
+        let trimmed = hasSuffix("/") ? String(dropLast()) : self
+        return trimmed.split(separator: "/").last.map(String.init) ?? trimmed
+    }
 }

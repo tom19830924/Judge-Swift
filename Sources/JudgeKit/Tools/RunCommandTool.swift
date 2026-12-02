@@ -5,6 +5,8 @@ import Foundry
 public struct RunCommandTool: Tool {
     public static let defaultTimeout = 120
     public static let maxTimeout = 600
+    /// 抽完骨架還是太長時的保險上限。正常的指令根本碰不到。
+    static let briefWidth = 60
 
     let workdir: String
     /// 傳給子程序的環境變數。機密（API key、bot token）在組裝時就拿掉了。
@@ -43,6 +45,46 @@ public struct RunCommandTool: Tool {
     /// 真正會毀掉版面的是換行。
     public func summary(input: [String: JSONValue]) -> String? {
         input["command"]?.stringValue?.firstLine(max: 80)
+    }
+
+    /// 手機上的狀態訊息只給一行的空間，所以抽出「在做什麼」就好：指令、子命令、檔案。
+    public func briefSummary(input: [String: JSONValue]) -> String? {
+        guard let command = input["command"]?.stringValue else { return nil }
+        return Self.brief(command)
+    }
+
+    /// 從一整行 bash 指令抽出看得懂的骨架，例如
+    /// `swift test 2>&1 | tail -5` → `swift test`、`sed -n 1,60p HANDOFF.md` → `sed HANDOFF.md`。
+    ///
+    /// 這是啟發式的：猜錯頂多顯示得少一點，不會破版，所以不值得為了精準去解析 bash 語法。
+    /// 真正重要的是不顯示管線、重導向這些「怎麼做」的雜訊。
+    static func brief(_ command: String) -> String {
+        // 換行和管線接起來的後段都只是「怎麼做」，第一段就夠認出在做什麼。
+        // 只切 && 不切單一個 &，否則 `2>&1` 會被誤認成兩段。
+        let normalized = command.replacingOccurrences(of: "&&", with: "\n")
+        let segments = normalized.split(whereSeparator: { $0.isNewline || "|;".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = segments.first else { return "" }
+
+        // 重導向講的是輸出跑去哪，不是在做什麼
+        let words = first.split(separator: " ").map(String.init)
+            .filter { !$0.contains(">") && !$0.contains("<") }
+        guard let name = words.first else { return first.truncated(max: Self.briefWidth) }
+
+        var parts = [name]
+        let rest = words.dropFirst()
+        // 第二個裸詞通常是子命令（git commit、swift test），選項和引號字串不是
+        if let second = rest.first, second.isBareWord { parts.append(second) }
+        // 檔案名多半是最後一個像路徑的裸詞，補上才看得出動到哪個檔
+        if let path = rest.last(where: { $0.isBareWord && $0.looksLikePath }),
+            !parts.contains(path)
+        {
+            parts.append(path)
+        }
+        // 後面還有別段就標出來，免得「swift build」看起來像指令的全部
+        if segments.count > 1 { parts.append("…") }
+        return parts.joined(separator: " ").truncated(max: Self.briefWidth)
     }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {

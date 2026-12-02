@@ -203,7 +203,8 @@ public actor Agent {
             for call in calls {
                 // 跑之前就更新，用戶看到的才是「現在正在跑什麼」。跑完才更新的話，
                 // 久的工具（例如跑測試）整段期間顯示的都是上一個已經結束的工具。
-                await status.record(step: step, tool: call.name)
+                await status.record(
+                    step: step, tool: call.name, detail: tools[call.name]?.briefSummary(input: call.input))
                 results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }

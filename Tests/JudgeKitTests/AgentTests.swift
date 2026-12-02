@@ -208,6 +208,22 @@ struct AgentTests {
         #expect(await model.requests.count == 1)
         await agent.drain()
     }
+
+    @Test("狀態訊息帶上工具自己提供的細節")
+    func reportsToolDetail() async throws {
+        let model = FakeModel(replies: [.toolCall("fake_tool", ["value": "在做什麼"]), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            tools: [FakeTool(duration: .milliseconds(500))], statusDelay: .milliseconds(10),
+            statusTick: .milliseconds(10),
+            logger: .silent
+        ) { "系統提示" }
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "做點事"))
+
+        try await waitUntil { await channel.finalStatuses.first?.contains("在做什麼") == true }
+        await agent.drain()
+    }
 }
 
 @Suite("Agent 的工具迴圈")
