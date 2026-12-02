@@ -27,6 +27,8 @@ public struct TelegramChannel: Channel {
     public static let defaultRetryDelay = Duration.seconds(3)
     /// 按下已經失效的按鈕時，顯示在原問題後面的說明
     static let expiredNote = "⏹ 這個問題已經過去了"
+    /// 選中的那一項前面的標記。按鈕移除後留下的是一行純文字，要一眼看出它是「已經選了的答案」。
+    static let chosenMark = "✅ "
 
     let client: TelegramClient
     /// 只處理這些帳號的私訊。這是唯一的門，因為任何人都找得到這個 bot。
@@ -134,23 +136,18 @@ public struct TelegramChannel: Channel {
             // 過期的按鈕只留下說明，不產生訊息：那句回答已經接不回原本的上下文了
             logger.log(tag: incoming.chatID, "忽略過期按鈕：\(incoming.text)")
             // 接在同一行：這不是用戶的答案，而是這則訊息的下場
-            await mark(message, with: Self.expiredNote, separator: " → ")
+            await mark(message, appending: " → \(Self.expiredNote)")
             return
         }
-        // 選項清單塌縮成只剩按下去的那一項，看起來跟原本的按鈕列是連續的
-        await mark(message, with: query.data ?? "", separator: "\n")
+        // 隔一個空行再寫選了什麼：按鈕消失後留下的這行要看得出是結果，不是問題的一部分
+        await mark(message, appending: "\n\n\(Self.chosenMark)\(query.data ?? "")")
         await onMessage(incoming)
     }
 
     /// 把問題那則改寫成「問題 + 結果」並移除按鈕，避免重複按。失敗不影響訊息本身的處理。
-    func mark(_ message: TelegramMessage, with result: String, separator: String) async {
-        let question = message.text ?? ""
-        let text =
-            switch (question.isEmpty, result.isEmpty) {
-            case (true, _): result
-            case (_, true): question
-            case (false, false): question + separator + result
-            }
+    func mark(_ message: TelegramMessage, appending result: String) async {
+        let text = (message.text ?? "") + result
+        guard !text.isEmpty else { return }
         try? await client.editMessageText(
             chatID: String(message.chat.id), messageID: message.messageID, text: text)
     }
