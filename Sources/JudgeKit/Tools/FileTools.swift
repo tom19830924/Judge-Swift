@@ -18,10 +18,6 @@ public struct ReadFileTool: Tool {
     }
 
     public func summary(input: [String: JSONValue]) -> String? { input["path"]?.stringValue }
-    /// 手機上只給一行，檔名就夠認出改的是哪個檔；路徑在終端機的 log 裡看得到
-    public func briefSummary(input: [String: JSONValue]) -> String? {
-        input["path"]?.stringValue?.lastPathSegment
-    }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let path = workdir.resolvingPath(try input.requireString("path"))
@@ -50,10 +46,6 @@ public struct WriteFileTool: Tool {
     }
 
     public func summary(input: [String: JSONValue]) -> String? { input["path"]?.stringValue }
-    /// 手機上只給一行，檔名就夠認出改的是哪個檔；路徑在終端機的 log 裡看得到
-    public func briefSummary(input: [String: JSONValue]) -> String? {
-        input["path"]?.stringValue?.lastPathSegment
-    }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let path = workdir.resolvingPath(try input.requireString("path"))
@@ -88,10 +80,6 @@ public struct EditFileTool: Tool {
     }
 
     public func summary(input: [String: JSONValue]) -> String? { input["path"]?.stringValue }
-    /// 手機上只給一行，檔名就夠認出改的是哪個檔；路徑在終端機的 log 裡看得到
-    public func briefSummary(input: [String: JSONValue]) -> String? {
-        input["path"]?.stringValue?.lastPathSegment
-    }
 
     public func run(input: [String: JSONValue], context: ToolContext) async throws -> String {
         let path = workdir.resolvingPath(try input.requireString("path"))

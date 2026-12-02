@@ -161,24 +161,13 @@ struct AgentTests {
         #expect(await channel.sentTexts == ["一", "二", "三"])
     }
 
-    @Test("推論很快結束時不會打擾用戶")
-    func noStatusForFastTurns() async throws {
-        let channel = FakeChannel()
-        let agent = try await makeAgent(model: FakeModel(reply: "好"), channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "你好"))
-        await agent.drain()
-        // 預設要 15 秒才回報，這一輪瞬間就結束了
-        #expect(await channel.statuses.isEmpty)
-    }
-
-    @Test("推論拖久了會回報進度，做完改成完成")
-    func reportsProgressForSlowTurns() async throws {
+    @Test("每一輪都送一則狀態訊息，全程只改寫那一則")
+    func reportsProgress() async throws {
         let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
         let channel = FakeChannel()
         let agent = Agent(
             model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
-            tools: [FakeTool(duration: .milliseconds(60))], statusDelay: .milliseconds(10),
-            statusTick: .milliseconds(10),
+            tools: [FakeTool(duration: .milliseconds(60))], statusTick: .milliseconds(10),
             logger: .silent
         ) { "系統提示" }
         await agent.handleMessage(
@@ -186,59 +175,24 @@ struct AgentTests {
         await agent.drain()
 
         let latest = try #require(await channel.finalStatuses.first)
-        #expect(latest.hasPrefix("✅ 完成"))
-        // 全程只用一則狀態訊息
+        #expect(latest.hasPrefix("✅ 完成 — \(TurnStatus.finishNote) — "))
         #expect(await channel.statuses.count == 1)
     }
 
-    @Test("工具開始跑之前就回報，不是等它跑完")
-    func reportsToolBeforeRunning() async throws {
-        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
-        let channel = FakeChannel()
-        let agent = Agent(
-            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
-            tools: [FakeTool(duration: .milliseconds(500))], statusDelay: .milliseconds(10),
-            statusTick: .milliseconds(10),
-            logger: .silent
-        ) { "系統提示" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "跑個久的工具"))
-
-        try await waitUntil { await channel.finalStatuses.first?.contains("fake_tool") == true }
-        // 還沒問第二次模型，代表工具仍在執行中就已經看得到它
-        #expect(await model.requests.count == 1)
-        await agent.drain()
-    }
-
-    @Test("狀態訊息帶上工具自己提供的細節")
-    func reportsToolDetail() async throws {
-        let model = FakeModel(replies: [.toolCall("fake_tool", ["value": "在做什麼"]), .text("做完了")])
-        let channel = FakeChannel()
-        let agent = Agent(
-            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
-            tools: [FakeTool(duration: .milliseconds(500))], statusDelay: .milliseconds(10),
-            statusTick: .milliseconds(10),
-            logger: .silent
-        ) { "系統提示" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "做點事"))
-
-        try await waitUntil { await channel.finalStatuses.first?.contains("在做什麼") == true }
-        await agent.drain()
-    }
-
-    @Test("等模型回應時狀態訊息也會說明")
-    func reportsWaitingForModel() async throws {
-        // 模型拖很久，這段期間除了「處理中」之外要看得出在等誰
+    @Test("送出請求給模型時就更新成那一步，不必等回應")
+    func reportsStepBeforeResponse() async throws {
+        // 真正久的是等模型回應，所以這段期間就要看得出做到第幾步
         let model = SlowModel(delay: .milliseconds(500))
         let channel = FakeChannel()
         let agent = Agent(
             model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
-            statusDelay: .milliseconds(10), statusTick: .milliseconds(10), logger: .silent
+            statusTick: .milliseconds(10), logger: .silent
         ) { "系統提示" }
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "想一下"))
 
-        try await waitUntil {
-            await channel.finalStatuses.first?.contains(TurnStatus.waitingNote) == true
-        }
+        try await waitUntil { await channel.finalStatuses.first?.contains("步驟 1") == true }
+        // 模型還沒回應，狀態訊息就已經講出做到哪一步了
+        #expect(await channel.sentTexts.isEmpty)
         await agent.drain()
     }
 }

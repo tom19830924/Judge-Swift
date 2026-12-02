@@ -58,8 +58,6 @@ public protocol Tool: Sendable {
     /// log 裡附在工具名稱後面的一句話，讓人一眼看出這次要做什麼（讀哪個檔、跑哪個指令）。
     /// 預設不顯示，由各工具自己決定要露出哪個參數。
     func summary(input: [String: JSONValue]) -> String?
-    /// 手機上的進度訊息用的更短版本，只有一行的空間。預設跟 ``summary(input:)`` 一樣。
-    func briefSummary(input: [String: JSONValue]) -> String?
     /// 這個工具跑完就結束這一輪推論，不再追問模型。
     /// 用在把球交還給用戶的工具（例如 ask）：問完就該等回答，繼續問模型只會讓它自言自語。
     var endsTurn: Bool { get }
@@ -68,7 +66,6 @@ public protocol Tool: Sendable {
 extension Tool {
     public var name: String { spec.name }
     public func summary(input: [String: JSONValue]) -> String? { nil }
-    public func briefSummary(input: [String: JSONValue]) -> String? { summary(input: input) }
     public var endsTurn: Bool { false }
 }
 

@@ -24,13 +24,10 @@ public actor Agent {
     nonisolated let maxSteps: Int
     /// 多久重送一次「正在輸入中」。Telegram 的效果只維持幾秒，所以要比那個短。
     let typingInterval: Duration
-    /// 推論多久之後開始回報進度、之後多久更新一次。測試會調短。
-    let statusDelay: Duration
+    /// 沒有新動作時，隔多久更新一次狀態訊息的經過時間。測試會調短。
     let statusTick: Duration
 
-    /// 推論超過這麼久才開始回報進度。短對話幾秒就結束，太早送只會變成雜訊。
-    public static let statusDelay = Duration.seconds(15)
-    /// 沒有工具事件時，隔這麼久更新一次經過的時間，證明還活著
+    /// 沒有新動作時，隔這麼久更新一次經過的時間，證明還活著
     public static let statusTick = Duration.seconds(60)
 
     /// /resume 一次列幾段。手機上一列一顆按鈕，太多會刷掉整個畫面。
@@ -55,7 +52,6 @@ public actor Agent {
         tools: [any Tool] = [],
         maxSteps: Int = Config.defaultMaxSteps,
         typingInterval: Duration = .seconds(4),
-        statusDelay: Duration = Agent.statusDelay,
         statusTick: Duration = Agent.statusTick,
         logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
@@ -67,7 +63,6 @@ public actor Agent {
         self.toolSpecs = tools.map(\.spec)
         self.maxSteps = maxSteps
         self.typingInterval = typingInterval
-        self.statusDelay = statusDelay
         self.statusTick = statusTick
         self.logger = logger
         self.systemPrompt = systemPrompt
@@ -136,7 +131,7 @@ public actor Agent {
         let started = ContinuousClock.now
         let status = TurnStatus(
             channel: channel, chatID: chatID, started: started,
-            delay: statusDelay, tick: statusTick, logger: logger)
+            tick: statusTick, logger: logger)
         await status.start()
         turnLog.start()
         do {
@@ -173,8 +168,8 @@ public actor Agent {
         for step in 1...max(maxSteps, 1) {
             let history = sessions[chatID]?.history ?? []
             log.request(step: step, historyCount: history.count)
-            // 等回應通常只有幾秒，但模型卡住時這是唯一看得出在等什麼的線索
-            await status.waitForModel(step: step)
+            // 實測真正久的是等模型回應，所以每步送出請求時就更新
+            await status.record(step: step)
             let started = ContinuousClock.now
             let response = try await model.complete(
                 ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs))
@@ -203,11 +198,6 @@ public actor Agent {
             var results: [ToolResult] = []
             var endsTurn = false
             for call in calls {
-                // 跑之前就更新，用戶看到的才是「現在正在跑什麼」。跑完才更新的話，
-                // 久的工具（例如跑測試）整段期間顯示的都是上一個已經結束的工具。
-                await status.record(
-                    step: step, activity: call.name,
-                    detail: tools[call.name]?.briefSummary(input: call.input))
                 results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }

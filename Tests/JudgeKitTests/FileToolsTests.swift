@@ -115,7 +115,7 @@ struct FileToolsTests {
         #expect(specs[2].inputSchema["required"] == ["path", "old_text", "new_text"])
     }
 
-    @Test("log 顯示完整路徑，手機上只顯示檔名")
+    @Test("log 摘要顯示檔案路徑")
     func summarizesPath() {
         let input: [String: JSONValue] = ["path": "Sources/JudgeKit/Runtime/Agent.swift"]
         let tools: [any Tool] = [
@@ -123,8 +123,7 @@ struct FileToolsTests {
         ]
         for tool in tools {
             #expect(tool.summary(input: input) == "Sources/JudgeKit/Runtime/Agent.swift")
-            #expect(tool.briefSummary(input: input) == "Agent.swift")
-            #expect(tool.briefSummary(input: [:]) == nil)
+            #expect(tool.summary(input: [:]) == nil)
         }
     }
 }

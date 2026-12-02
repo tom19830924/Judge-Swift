@@ -39,14 +39,4 @@ struct ToolSpecTests {
         #expect(ToolError.invalidArgument(name: "path", reason: "必須是字串").message == "參數 path 必須是字串")
         #expect(ToolError.failed("壞了").message == "壞了")
     }
-
-    @Test("沒另外實作時，短摘要就是 log 用的那一份")
-    func fallsBackToSummary() {
-        struct Plain: Tool {
-            var spec = ToolSpec(name: "plain", description: "", inputSchema: [:])
-            func summary(input: [String: JSONValue]) -> String? { "細節" }
-            func run(input: [String: JSONValue], context: ToolContext) async throws -> String { "" }
-        }
-        #expect(Plain().briefSummary(input: [:]) == "細節")
-    }
 }
