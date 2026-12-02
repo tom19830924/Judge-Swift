@@ -10,7 +10,6 @@ public struct AgentPaths: Sendable {
     public var config: String { dir + "/config.json" }
     public var env: String { dir + "/.env" }
     public var identity: String { dir + "/IDENTITY.md" }
-    public var memory: String { dir + "/MEMORY.md" }
     /// 對話紀錄的資料庫
     public var db: String { dir + "/judge.db" }
 

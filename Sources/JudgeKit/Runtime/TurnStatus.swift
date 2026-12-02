@@ -30,7 +30,7 @@ actor TurnStatus {
     /// 目前做到哪：第幾步、正在做什麼（工具名稱或「等模型回應」）、處理的對象
     struct Progress: Sendable, Equatable {
         var step: Int
-        var activity: String?
+        var activity: String
         var detail: String?
     }
 
@@ -64,7 +64,7 @@ actor TurnStatus {
     }
 
     /// 要跑工具了。狀態訊息還沒送出就只記下來，等它送出時一起帶上。
-    func record(step: Int, activity: String?, detail: String? = nil) async {
+    func record(step: Int, activity: String, detail: String? = nil) async {
         latest = Progress(step: step, activity: activity, detail: detail)
         guard let message else { return }
         await message.update(text(elapsed: elapsed))
@@ -107,9 +107,7 @@ actor TurnStatus {
     func text(elapsed: Duration) -> String {
         var lines = ["⏳ 處理中 — \(Self.elapsedText(elapsed))"]
         if let latest {
-            var line = "第 \(latest.step) 步"
-            if let activity = latest.activity { line += "・\(activity)" }
-            lines.append(line)
+            lines.append("第 \(latest.step) 步・\(latest.activity)")
             if let detail = latest.detail, !detail.isEmpty { lines.append(detail) }
         }
         return lines.joined(separator: "\n")
