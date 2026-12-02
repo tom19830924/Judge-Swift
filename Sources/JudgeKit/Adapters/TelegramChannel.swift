@@ -8,32 +8,28 @@ import TelegramKit
 /// 那句回答會脫離它原本的上下文（中間可能隔了幾十則訊息，甚至已經 /new 換了一段對話），
 /// 代理人只會看到突然冒出來的一句話。寧可明確拒絕，也不要產生錯亂的對話。
 actor LatestPrompt {
-    /// 等待中的問題：改寫它需要訊息編號和原本的文字
-    struct Prompt: Sendable, Hashable {
-        var messageID: Int64
-        var text: String
-    }
-
-    private var prompts: [String: Prompt] = [:]
+    /// 聊天室 → 還在等回答的那則訊息編號
+    private var messageIDs: [String: Int64] = [:]
 
     /// 送出新的按鈕就讓同一個聊天室的舊按鈕失效
-    func record(chatID: String, messageID: Int64, text: String) {
-        prompts[chatID] = Prompt(messageID: messageID, text: text)
+    func record(chatID: String, messageID: Int64) {
+        messageIDs[chatID] = messageID
     }
 
     /// 按下按鈕：是還在等的那則才認領得到。認領後就不再等待，重複按不會再算數。
-    func claim(chatID: String, messageID: Int64) -> Prompt? {
-        guard prompts[chatID]?.messageID == messageID else { return nil }
-        return prompts.removeValue(forKey: chatID)
+    func claim(chatID: String, messageID: Int64) -> Bool {
+        guard messageIDs[chatID] == messageID else { return false }
+        messageIDs[chatID] = nil
+        return true
     }
 
     /// 用戶改用打字回答：把還在等的那則交出來，交出去就不再等待
-    func claim(chatID: String) -> Prompt? {
-        prompts.removeValue(forKey: chatID)
+    func claim(chatID: String) -> Int64? {
+        messageIDs.removeValue(forKey: chatID)
     }
 
     func isLatest(chatID: String, messageID: Int64) -> Bool {
-        prompts[chatID]?.messageID == messageID
+        messageIDs[chatID] == messageID
     }
 }
 
@@ -42,11 +38,11 @@ actor LatestPrompt {
 public struct TelegramChannel: Channel {
     /// 收訊息失敗後等多久再試
     public static let defaultRetryDelay = Duration.seconds(3)
-    /// 按下已經失效的按鈕時，顯示在原問題後面的說明
+    /// 按下已經失效的按鈕時，問題那則會被改寫成這句
     static let expiredNote = "⏹ 這個問題已經過去了"
-    /// 用戶不按按鈕、直接打字回覆時，留在原問題後面的說明
+    /// 用戶不按按鈕、直接打字回覆時，問題那則會被改寫成這句
     static let typedNote = "✍️ 已直接回覆"
-    /// 選中的那一項前面的標記。按鈕移除後留下的是一行純文字，要一眼看出它是「已經選了的答案」。
+    /// 選中的那一項前面的標記，一眼看出這是「已經選了的答案」
     static let chosenMark = "✅ "
 
     let client: TelegramClient
@@ -99,11 +95,9 @@ public struct TelegramChannel: Channel {
     public func send(chatID: String, text: String, buttons: [ChoiceButton]) async throws {
         let markup = Self.markup(for: buttons)
         let sent = try await client.sendMessage(chatID: chatID, text: text, replyMarkup: markup)
-        // 按鈕只掛在最後一則（長訊息會被拆開），所以記的也是那一則的編號和文字。
-        // 文字要留著：之後收掉這則問題時，editMessageText 必須帶上完整內容。
+        // 按鈕只掛在最後一則（長訊息會被拆開），所以記的也是那一則
         if markup != nil, let last = sent.last {
-            let tail = text.chunked(max: TelegramClient.maxMessageLength).last ?? text
-            await latestPrompt.record(chatID: chatID, messageID: last.messageID, text: tail)
+            await latestPrompt.record(chatID: chatID, messageID: last.messageID)
         }
     }
 
@@ -154,35 +148,30 @@ public struct TelegramChannel: Channel {
         try? await client.answerCallbackQuery(id: query.id)
         guard let incoming = incoming(from: query), let message = query.message else { return }
 
-        guard await latestPrompt.claim(chatID: incoming.chatID, messageID: message.messageID) != nil
-        else {
-            // 過期的按鈕只留下說明，不產生訊息：那句回答已經接不回原本的上下文了
+        guard await latestPrompt.claim(chatID: incoming.chatID, messageID: message.messageID) else {
+            // 過期的按鈕不產生訊息：那句回答已經接不回原本的上下文了
             logger.log(tag: incoming.chatID, "忽略過期按鈕：\(incoming.text)")
-            // 接在同一行：這不是用戶的答案，而是這則訊息的下場
-            await settle(
-                chatID: incoming.chatID, messageID: message.messageID,
-                text: (message.text ?? "") + " → \(Self.expiredNote)")
+            await settle(chatID: incoming.chatID, messageID: message.messageID, text: Self.expiredNote)
             return
         }
-        // 隔一個空行再寫選了什麼：按鈕消失後留下的這行要看得出是結果，不是問題的一部分
         await settle(
             chatID: incoming.chatID, messageID: message.messageID,
-            text: (message.text ?? "") + "\n\n\(Self.chosenMark)\(query.data ?? "")")
+            text: Self.chosenMark + (query.data ?? ""))
         await onMessage(incoming)
     }
 
-    /// 用戶直接打字回答時，把等待中的問題收掉：移除按鈕並標明他是用打的。
+    /// 用戶直接打字回答時，把等待中的問題收掉。
     /// 按鈕留在上面只會被誤按，而且那句答案會接到完全不同的上下文去。
     func settlePendingPrompt(chatID: String) async {
-        guard let prompt = await latestPrompt.claim(chatID: chatID) else { return }
-        await settle(
-            chatID: chatID, messageID: prompt.messageID,
-            text: prompt.text + "\n\n\(Self.typedNote)")
+        guard let messageID = await latestPrompt.claim(chatID: chatID) else { return }
+        await settle(chatID: chatID, messageID: messageID, text: Self.typedNote)
     }
 
-    /// 把問題那則改寫成「問題 + 結果」並移除按鈕，避免重複按。失敗不影響訊息本身的處理。
+    /// 問題有了結果就整則改寫成那個結果並移除按鈕，避免重複按。失敗不影響訊息本身的處理。
+    ///
+    /// 不保留原本的問句：ask 的問句很短（「你要哪種？」），真正的脈絡在前一則 preamble，
+    /// 留著只是讓 bot 得自己記住送出去的文字（Telegram 沒有依 ID 讀回訊息的方法）。
     func settle(chatID: String, messageID: Int64, text: String) async {
-        guard !text.isEmpty else { return }
         try? await client.editMessageText(chatID: chatID, messageID: messageID, text: text)
     }
 
