@@ -190,6 +190,24 @@ struct AgentTests {
         // 全程只用一則狀態訊息
         #expect(await channel.statuses.count == 1)
     }
+
+    @Test("工具開始跑之前就回報，不是等它跑完")
+    func reportsToolBeforeRunning() async throws {
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            tools: [FakeTool(duration: .milliseconds(500))], statusDelay: .milliseconds(10),
+            statusTick: .milliseconds(10),
+            logger: .silent
+        ) { "系統提示" }
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "跑個久的工具"))
+
+        try await waitUntil { await channel.finalStatuses.first?.contains("fake_tool") == true }
+        // 還沒問第二次模型，代表工具仍在執行中就已經看得到它
+        #expect(await model.requests.count == 1)
+        await agent.drain()
+    }
 }
 
 @Suite("Agent 的工具迴圈")

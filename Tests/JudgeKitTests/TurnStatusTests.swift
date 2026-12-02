@@ -52,8 +52,8 @@ struct TurnStatusTests {
         #expect(await channel.statuses[0].count >= 4)
     }
 
-    @Test("工具跑完立刻更新，帶上步數和工具名稱")
-    func updatesWhenToolFinishes() async throws {
+    @Test("回報工具時立刻更新，帶上步數和工具名稱")
+    func updatesWhenToolStarts() async throws {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel)
         await status.start()
@@ -66,7 +66,7 @@ struct TurnStatusTests {
         await status.finish()
     }
 
-    @Test("狀態訊息送出前跑完的工具，會在第一則就帶上")
+    @Test("狀態訊息送出前回報過的工具，會在第一則就帶上")
     func carriesProgressRecordedBeforeFirstSend() async throws {
         let channel = FakeChannel()
         let status = makeStatus(channel: channel, delay: .milliseconds(50))

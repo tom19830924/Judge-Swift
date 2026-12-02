@@ -7,7 +7,8 @@ import Foundry
 /// 長任務才不會把對話灌爆。
 ///
 /// 時機：推論開始 `delay` 之後才送出第一則，所以短對話完全安靜；
-/// 之後每滿 `tick` 更新一次經過時間，工具跑完則立刻更新（那才是真的有進展的時刻）。
+/// 之後每滿 `tick` 更新一次經過時間，要跑工具時則立刻更新（跑之前就更新，用戶看到的才是
+/// 現在正在跑的那個，跟終端機 log 的時機一致）。
 /// 兩個間隔由 ``Agent`` 給，預設值是 ``Agent/statusDelay`` 和 ``Agent/statusTick``。
 actor TurnStatus {
     private let channel: any Channel
@@ -23,7 +24,7 @@ actor TurnStatus {
     private var latest: Progress?
     private var ticker: Task<Void, Never>?
 
-    /// 目前做到哪：第幾步、剛跑完哪個工具
+    /// 目前做到哪：第幾步、正在跑哪個工具
     struct Progress: Sendable, Equatable {
         var step: Int
         var tool: String?
@@ -53,7 +54,7 @@ actor TurnStatus {
         }
     }
 
-    /// 工具跑完了。狀態訊息還沒送出就只記下來，等它送出時一起帶上。
+    /// 要跑工具了。狀態訊息還沒送出就只記下來，等它送出時一起帶上。
     func record(step: Int, tool: String?) async {
         latest = Progress(step: step, tool: tool)
         guard let message else { return }
@@ -90,7 +91,7 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 處理中 — 3 分鐘」加上一行進度。還沒跑過工具就只有第一行。
+    /// 「⏳ 處理中 — 3 分鐘」加上一行進度。還沒回報過工具就只有第一行。
     func text(elapsed: Duration) -> String {
         var line = "⏳ 處理中 — \(Self.elapsedText(elapsed))"
         if let latest {

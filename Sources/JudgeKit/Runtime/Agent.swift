@@ -201,9 +201,10 @@ public actor Agent {
             var results: [ToolResult] = []
             var endsTurn = false
             for call in calls {
-                results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
-                // 工具跑完才是真的有進展，這時候更新用戶才看得出代理人在前進
+                // 跑之前就更新，用戶看到的才是「現在正在跑什麼」。跑完才更新的話，
+                // 久的工具（例如跑測試）整段期間顯示的都是上一個已經結束的工具。
                 await status.record(step: step, tool: call.name)
+                results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
             try await append(.toolResults(results), chatID: chatID)
