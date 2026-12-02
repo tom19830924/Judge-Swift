@@ -175,18 +175,27 @@ struct TelegramChannelTests {
     @Test("送出新的按鈕會讓同一個聊天室的舊按鈕失效")
     func newButtonsExpireOldOnes() async throws {
         let prompt = LatestPrompt()
-        await prompt.record(chatID: "100", messageID: 7)
+        await prompt.record(chatID: "100", messageID: 7, text: "舊問題")
         #expect(await prompt.isLatest(chatID: "100", messageID: 7))
-        await prompt.record(chatID: "100", messageID: 8)
+        await prompt.record(chatID: "100", messageID: 8, text: "新問題")
         #expect(await prompt.isLatest(chatID: "100", messageID: 7) == false)
         #expect(await prompt.isLatest(chatID: "100", messageID: 8))
+    }
+
+    @Test("認領過的問題不會再被認領第二次")
+    func claimsPromptOnce() async throws {
+        let prompt = LatestPrompt()
+        await prompt.record(chatID: "100", messageID: 7, text: "要開始嗎？")
+        #expect(await prompt.claim(chatID: "100", messageID: 7)?.text == "要開始嗎？")
+        #expect(await prompt.claim(chatID: "100", messageID: 7) == nil)
+        #expect(await prompt.claim(chatID: "100") == nil)
     }
 
     @Test("各聊天室的最新問題分開記")
     func tracksPromptsPerChat() async throws {
         let prompt = LatestPrompt()
-        await prompt.record(chatID: "100", messageID: 7)
-        await prompt.record(chatID: "200", messageID: 9)
+        await prompt.record(chatID: "100", messageID: 7, text: "甲")
+        await prompt.record(chatID: "200", messageID: 9, text: "乙")
         #expect(await prompt.isLatest(chatID: "100", messageID: 7))
         #expect(await prompt.isLatest(chatID: "200", messageID: 9))
         #expect(await prompt.isLatest(chatID: "200", messageID: 7) == false)
@@ -200,6 +209,54 @@ struct TelegramChannelTests {
         // 問完之後又講了幾句話，按鈕仍然有效
         try await channel.send(chatID: "100", text: "補充說明")
         #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7))
+    }
+
+    @Test("用戶改用打字回答時，問題上的按鈕會被收掉")
+    func settlesPromptWhenUserTypes() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        try await channel.send(chatID: "100", text: "要開始嗎？", buttons: [ChoiceButton("是")])
+        await channel.settlePendingPrompt(chatID: "100")
+
+        let body = try await transport.requestBody(1)
+        #expect(await transport.requests[1].url.path == "/botT/editMessageText")
+        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.typedNote)")
+        // 按鈕移掉了，之後滑回去也按不到
+        #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
+        #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7) == false)
+    }
+
+    @Test("沒有等待中的問題時，打字不會多送任何請求")
+    func typingWithoutPromptDoesNothing() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
+        await makeChannel(transport).settlePendingPrompt(chatID: "100")
+        #expect(await transport.requestCount == 0)
+    }
+
+    @Test("收到一般訊息時會順手收掉等待中的問題")
+    func pollingSettlesPromptOnText() async throws {
+        let transport = FakeTransport(
+            replies: [
+                .json(#"{"ok":true,"result":{"message_id":7}}"#),
+                .json(
+                    """
+                    {"ok":true,"result":[{"update_id":5,"message":{"message_id":8,"text":"我有別的想法",
+                    "from":{"id":42},"chat":{"id":100,"type":"private"}}}]}
+                    """),
+            ],
+            fallback: .json(#"{"ok":true,"result":[]}"#))
+        let channel = makeChannel(transport)
+        try await channel.send(chatID: "100", text: "要開始嗎？", buttons: [ChoiceButton("是")])
+        let received = Received()
+        let task = Task { try await channel.start { await received.add($0.text) } }
+        try await waitUntil { await received.texts == ["我有別的想法"] }
+        task.cancel()
+        _ = try? await task.value
+
+        // 打字回答照樣交給代理人，同時問題那則被收掉
+        #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7) == false)
+        let edits = await transport.requests.filter { $0.url.path == "/botT/editMessageText" }
+        #expect(edits.count == 1)
     }
 
     @Test("長輪詢把按鈕事件也交給 handler")
