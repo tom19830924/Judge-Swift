@@ -25,7 +25,7 @@ struct TurnStatusTests {
 
         await status.record(step: 1)
         #expect(await channel.statuses.count == 1)
-        #expect(await channel.statuses.first?.first == "⏳ 處理中 — 步驟 1")
+        #expect(await channel.statuses.first?.first == "⏳ 步驟 1")
         await status.finish()
     }
 
@@ -75,7 +75,8 @@ struct TurnStatusTests {
         await status.finish()
 
         let latest = try #require(await channel.finalStatuses.first)
-        #expect(latest.hasPrefix("✅ 完成 — \(TurnStatus.finishNote) — "))
+        // 收工那行講總共跑了幾步，比「推論結束」有資訊量
+        #expect(latest == "✅ 完成 · 1 步 · 經過 0 秒")
     }
 
     @Test("一步都還沒跑就結束時，不留下任何狀態訊息")
@@ -114,18 +115,18 @@ struct TurnStatusTests {
 
     @Test("時間一律顯示秒數，每次更新的文字才不會重複")
     func formatsElapsedTime() {
-        #expect(TurnStatus.elapsedText(.seconds(15)) == "15 秒")
-        #expect(TurnStatus.elapsedText(.seconds(59)) == "59 秒")
-        #expect(TurnStatus.elapsedText(.seconds(60)) == "60 秒")
-        #expect(TurnStatus.elapsedText(.seconds(185)) == "185 秒")
+        #expect(TurnStatus.elapsedText(.seconds(15)) == "經過 15 秒")
+        #expect(TurnStatus.elapsedText(.seconds(59)) == "經過 59 秒")
+        #expect(TurnStatus.elapsedText(.seconds(60)) == "經過 60 秒")
+        #expect(TurnStatus.elapsedText(.seconds(185)) == "經過 185 秒")
     }
 
     @Test("還沒過一秒就不寫時間，之後才加上去")
     func omitsZeroSeconds() async throws {
         let status = makeStatus(channel: FakeChannel())
         await status.record(step: 1)
-        #expect(await status.text(elapsed: .milliseconds(300)) == "⏳ 處理中 — 步驟 1")
-        #expect(await status.text(elapsed: .seconds(125)) == "⏳ 處理中 — 步驟 1 — 125 秒")
+        #expect(await status.text(elapsed: .milliseconds(300)) == "⏳ 步驟 1")
+        #expect(await status.text(elapsed: .seconds(125)) == "⏳ 步驟 1 · 經過 125 秒")
     }
 }
 

@@ -175,7 +175,8 @@ struct AgentTests {
         await agent.drain()
 
         let latest = try #require(await channel.finalStatuses.first)
-        #expect(latest.hasPrefix("✅ 完成 — \(TurnStatus.finishNote) — "))
+        // 兩步：第一步要用工具，第二步才講完話
+        #expect(latest.hasPrefix("✅ 完成 · 2 步 · "))
         #expect(await channel.statuses.count == 1)
     }
 

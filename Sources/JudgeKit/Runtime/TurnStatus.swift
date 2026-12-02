@@ -11,8 +11,9 @@ import Foundry
 /// 不報工具細節。沒有新動作時每滿 `tick` 更新一次經過時間，證明還活著。
 /// 間隔由 ``Agent`` 給，預設值是 ``Agent/statusTick``。
 actor TurnStatus {
-    /// 收工時接在「✅ 完成」後面的字
-    static let finishNote = "推論結束"
+    /// 各段之間的分隔符。emoji 已經說明了狀態，所以不寫「處理中」這類廢話，
+    /// 剩下的全是數據，用間隔點排起來比破折號乾淨。
+    static let separator = " · "
 
     private let channel: any Channel
     private let chatID: String
@@ -61,10 +62,10 @@ actor TurnStatus {
         ticker = nil
         guard let message else { return }
         self.message = nil
-        let elapsed = elapsed
+        let summary = ["\(step) 步", Self.elapsedText(elapsed)].joined(separator: Self.separator)
         await message.update(
-            error.map { "⚠️ 出錯了 — \(Self.elapsedText(elapsed))\n\($0.firstLine(max: 80))" }
-                ?? "✅ 完成 — \(Self.finishNote) — \(Self.elapsedText(elapsed))")
+            error.map { "⚠️ 出錯了\(Self.separator)\(summary)\n\($0.firstLine(max: 80))" }
+                ?? "✅ 完成\(Self.separator)\(summary)")
     }
 
     private var elapsed: Duration { .now - started }
@@ -84,17 +85,17 @@ actor TurnStatus {
         await message.update(text(elapsed: elapsed))
     }
 
-    /// 「⏳ 處理中 — 步驟 3 — 125 秒」。
+    /// 「⏳ 步驟 3 · 經過 125 秒」。
     /// 還沒過一秒就不寫時間：第一步必定是 0 秒，寫出來是廢話。
     func text(elapsed: Duration) -> String {
-        let head = "⏳ 處理中 — 步驟 \(step)"
-        let seconds = Int(elapsed.components.seconds)
-        return seconds > 0 ? head + " — \(Self.elapsedText(elapsed))" : head
+        let head = "⏳ 步驟 \(step)"
+        guard elapsed.components.seconds > 0 else { return head }
+        return head + Self.separator + Self.elapsedText(elapsed)
     }
 
     /// 一律顯示秒數。不換成分鐘有兩個理由：長任務看得出還在前進；
     /// 而且每次更新的文字必定不同，不會撞上 Telegram 的「內容沒變」錯誤。
     static func elapsedText(_ elapsed: Duration) -> String {
-        "\(Int(elapsed.components.seconds)) 秒"
+        "經過 \(Int(elapsed.components.seconds)) 秒"
     }
 }
