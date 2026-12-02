@@ -74,7 +74,7 @@ struct TurnStatusTests {
         await status.record(step: 3)
         await status.finish(.limited)
 
-        #expect(await channel.finalStatuses.first == "⏸ 已達步數上限 · 3 步 · 經過 0 秒")
+        #expect(await channel.finalStatuses.first == "🚧 已達步數上限 · 3 步 · 經過 0 秒")
     }
 
     @Test("做完之後改成完成，留下這趟花了多久")

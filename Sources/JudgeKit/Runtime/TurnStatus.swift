@@ -67,7 +67,7 @@ actor TurnStatus {
         var headline: String {
             switch self {
             case .done: return "✅ 完成"
-            case .limited: return "⏸ 已達步數上限"
+            case .limited: return "🚧 已達步數上限"
             case .failed: return "⚠️ 出錯了"
             }
         }
