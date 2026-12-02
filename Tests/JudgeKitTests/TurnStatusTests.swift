@@ -94,12 +94,12 @@ struct TurnStatusTests {
         await status.finish()
     }
 
-    @Test("不足一分鐘顯示秒數，超過就只講分鐘")
+    @Test("時間一律顯示秒數，每次更新的文字才不會重複")
     func formatsElapsedTime() {
         #expect(TurnStatus.elapsedText(.seconds(15)) == "15 秒")
         #expect(TurnStatus.elapsedText(.seconds(59)) == "59 秒")
-        #expect(TurnStatus.elapsedText(.seconds(60)) == "1 分鐘")
-        #expect(TurnStatus.elapsedText(.seconds(185)) == "3 分鐘")
+        #expect(TurnStatus.elapsedText(.seconds(60)) == "60 秒")
+        #expect(TurnStatus.elapsedText(.seconds(185)) == "185 秒")
     }
 
     @Test("處理中的文字是「狀態 — 做到哪 — 多久」三段")
@@ -108,7 +108,7 @@ struct TurnStatusTests {
         // 還沒送出第一次請求時不寫時間：那一刻必定是 0 秒
         #expect(await status.text(elapsed: .seconds(20)) == "⏳ 處理中 — 推論開始")
         await status.record(step: 3)
-        #expect(await status.text(elapsed: .seconds(125)) == "⏳ 處理中 — 步驟 3 — 2 分鐘")
+        #expect(await status.text(elapsed: .seconds(125)) == "⏳ 處理中 — 步驟 3 — 125 秒")
     }
 }
 

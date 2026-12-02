@@ -92,9 +92,9 @@ actor TurnStatus {
         return "⏳ 處理中 — 步驟 \(step) — \(Self.elapsedText(elapsed))"
     }
 
-    /// 不足一分鐘顯示秒數，之後只講分鐘：長任務看秒數沒有意義，反而難讀
+    /// 一律顯示秒數。不換成分鐘有兩個理由：長任務看得出還在前進；
+    /// 而且每次更新的文字必定不同，不會撞上 Telegram 的「內容沒變」錯誤。
     static func elapsedText(_ elapsed: Duration) -> String {
-        let seconds = Int(elapsed.components.seconds)
-        return seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分鐘"
+        "\(Int(elapsed.components.seconds)) 秒"
     }
 }
