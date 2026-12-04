@@ -119,4 +119,121 @@ struct RunCommandToolTests {
         #expect(spec.description.contains("600"))
         #expect(spec.inputSchema["required"] == ["command"])
     }
+
+    // MARK: - 殺得乾淨
+
+    /// 生出一層孫程序的指令。內層多一個 `:` 是必要的：bash 看到 `bash -c '單一指令'`
+    /// 會直接 exec 掉那個指令，根本不會多出一層程序，測不到要測的東西。
+    func grandchildCommand(pidFile: String) -> String {
+        "bash -c ':; echo $$ > \(pidFile); sleep 300' & sleep 300"
+    }
+
+    /// 等孫程序把自己的 pid 寫出來
+    func waitForGrandchild(pidFile: String) async throws -> pid_t {
+        for _ in 0..<200 {
+            if let text = try? String(contentsOfFile: pidFile, encoding: .utf8),
+                let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            {
+                return pid
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        throw ToolError.failed("孫程序沒有在時間內啟動")
+    }
+
+    /// 等某個 pid 真的消失。回傳還活著就是沒死成。
+    func stillAlive(_ pid: pid_t) async throws -> Bool {
+        for _ in 0..<200 {
+            if kill(pid, 0) != 0 { return false }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return true
+    }
+
+    func makeTempDir() throws -> String {
+        let dir = NSTemporaryDirectory() + "judge-kill-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test("被取消時連孫程序一起終止，不留孤兒")
+    func cancellationKillsGrandchildren() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let pidFile = dir + "/grand.pid"
+
+        let tool = makeTool(workdir: dir)
+        let running = Task {
+            try await tool.run(
+                input: ["command": .string(grandchildCommand(pidFile: pidFile))], context: context)
+        }
+        let grandchild = try await waitForGrandchild(pidFile: pidFile)
+        #expect(kill(grandchild, 0) == 0, "孫程序應該還活著才測得下去")
+
+        running.cancel()
+        _ = try? await running.value
+        let alive = try await stillAlive(grandchild)
+        if alive { kill(grandchild, SIGKILL) }
+        #expect(alive == false, "孫程序變成孤兒，會繼續在背景跑完")
+    }
+
+    @Test("指令不理會 SIGTERM 時，升級的 SIGKILL 也打整個群組")
+    func escalationKillsWholeGroup() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let pidFile = dir + "/grand.pid"
+        // `trap "" TERM` 讓整串都不理會 SIGTERM（被忽略的訊號會被子程序繼承），
+        // 逼程式走到寬限時間之後的 SIGKILL。這一段才是會漏掉孫程序的那條路。
+        let command = "trap '' TERM; bash -c ':; echo $$ > \(pidFile); sleep 300' & sleep 300"
+
+        let tool = makeTool(workdir: dir)
+        let running = Task {
+            try await tool.run(input: ["command": .string(command)], context: context)
+        }
+        let grandchild = try await waitForGrandchild(pidFile: pidFile)
+        running.cancel()
+        _ = try? await running.value
+
+        let alive = try await stillAlive(grandchild)
+        if alive { kill(grandchild, SIGKILL) }
+        #expect(alive == false, "SIGKILL 只打到 bash，孫程序繼續活著")
+    }
+
+    @Test("逾時時連孫程序一起終止")
+    func timeoutKillsGrandchildren() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let pidFile = dir + "/grand.pid"
+
+        let tool = makeTool(workdir: dir)
+        let running = Task {
+            try await tool.run(
+                input: [
+                    "command": .string(grandchildCommand(pidFile: pidFile)), "timeout_seconds": 1,
+                ], context: context)
+        }
+        let grandchild = try await waitForGrandchild(pidFile: pidFile)
+        let output = try await running.value
+        #expect(output.contains("逾時"))
+
+        let alive = try await stillAlive(grandchild)
+        if alive { kill(grandchild, SIGKILL) }
+        #expect(alive == false, "逾時之後孫程序還在跑")
+    }
+
+    @Test("子程序被放進獨立的程序群組，才殺得到整串子孫")
+    func childGetsOwnProcessGroup() throws {
+        let shell = ShellProcess(command: "sleep 300", workdir: "/tmp", environment: [:])
+        try shell.start()
+        defer { shell.forceStop(reason: "測試結束") }
+        let pid = shell.processIdentifier
+        #expect(getpgid(pid) != getpgid(0), "跟 judge 同一組的話，對群組送訊號會把 judge 自己殺掉")
+    }
+
+    @Test("查得到程序的啟動時間，用來辨認 pid 有沒有被回收給別人")
+    func readsProcessStartTime() {
+        #expect(ShellProcess.startTime(of: getpid()) != nil)
+        // pid 0 是核心的 swapper，查不到也不該當成「還是我們那個程序」
+        #expect(ShellProcess.startTime(of: -1) == nil)
+    }
 }
