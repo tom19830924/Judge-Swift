@@ -9,17 +9,27 @@ public struct RunCommandTool: Tool {
     let workdir: String
     /// 傳給子程序的環境變數。機密（API key、bot token）在組裝時就拿掉了。
     let environment: [String: String]
+    /// 正在執行的指令名冊。整個程式被中斷時要靠它找回這些指令，
+    /// 否則 judge 死了、它叫起來的指令還在背景跑完。
+    let registry: ShellProcessRegistry
 
-    public init(workdir: String, environment: [String: String]) {
+    public init(
+        workdir: String, environment: [String: String],
+        registry: ShellProcessRegistry = ShellProcessRegistry(),
+    ) {
         self.workdir = workdir
         self.environment = environment
+        self.registry = registry
     }
 
     /// 從目前的環境變數出發，拿掉指定的機密
-    public init(workdir: String, secretKeys: some Sequence<String>) {
+    public init(
+        workdir: String, secretKeys: some Sequence<String>,
+        registry: ShellProcessRegistry = ShellProcessRegistry(),
+    ) {
         var environment = ProcessInfo.processInfo.environment
         for key in secretKeys { environment[key] = nil }
-        self.init(workdir: workdir, environment: environment)
+        self.init(workdir: workdir, environment: environment, registry: registry)
     }
 
     public var spec: ToolSpec {
@@ -55,6 +65,8 @@ public struct RunCommandTool: Tool {
         } catch {
             return "無法執行：\(error.localizedDescription)"
         }
+        registry.add(process)
+        defer { registry.remove(process) }
 
         // 逾時就終止；指令自己先結束的話，看門狗會被取消
         let watchdog = Task {

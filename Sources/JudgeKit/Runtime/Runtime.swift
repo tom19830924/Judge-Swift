@@ -7,6 +7,8 @@ public enum Runtime {
     public struct Launch: Sendable {
         public var agent: Agent
         public var channel: any Channel
+        /// 正在執行的指令。整個程式被中斷時要先把它們收掉。
+        public var commands: ShellProcessRegistry
         /// 啟動時要報告的一行訊息
         public var banner: String
     }
@@ -19,6 +21,9 @@ public enum Runtime {
         let launch = try await prepare(arguments: arguments, cwd: cwd, logger: logger)
         logger.log(launch.banner)
         let agent = launch.agent
+        // defer 讓這些來源活到函式結束為止：被釋放掉的話訊號就沒人接了
+        let interrupts = installInterruptHandlers(commands: launch.commands, logger: logger)
+        defer { for source in interrupts { source.cancel() } }
         // 先更新指令選單：整份覆蓋，把上一版留下的舊指令蓋掉。
         // 註冊不上不影響對話，記一行就好，不要讓代理人起不來
         do {
@@ -68,11 +73,12 @@ public enum Runtime {
         // 機密不傳給子程序：指令跑起來的程式看不到 API key 和 bot token
         let secretKeys = (provider.fields + channelKind.fields).filter(\.secret).map(\.key)
         let store = try await SessionStore(path: paths.db)
+        let commands = ShellProcessRegistry()
         let agent = Agent(
             model: model,
             channel: channel,
             store: store,
-            tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys),
+            tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys, registry: commands),
             maxSteps: config.steps,
             logger: logger,
         ) {
@@ -82,9 +88,42 @@ public enum Runtime {
         return Launch(
             agent: agent,
             channel: channel,
+            commands: commands,
             // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
             banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）\n工作目錄：\(cwd)",
         )
+    }
+
+    /// 讓 Ctrl+C（SIGINT）和 SIGTERM 先把正在跑的指令整串殺掉，再結束自己。
+    ///
+    /// 不接這兩個訊號的話，judge 當場死掉，而它叫起來的指令在各自獨立的程序群組裡，
+    /// 收不到終端機的 Ctrl+C，會變成孤兒繼續跑完（`swift build` 就是這樣跑完的）。
+    /// 把子程序放進獨立群組的代價就是得自己轉發中斷，這裡就是在付那個代價。
+    ///
+    /// 要先把預設處置關掉（`SIG_IGN`），否則程式會當場結束，輪不到這裡的處理。
+    /// 子程序不會繼承這個設定——Foundation 開子程序時會把訊號處置重設回預設——
+    /// 所以指令本身照樣收得到 SIGTERM，逾時那條路的「客氣地喊停」不受影響。
+    ///
+    /// 退出碼照 Unix 慣例用 128 加訊號編號：Ctrl+C 是 130、SIGTERM 是 143。
+    static func installInterruptHandlers(
+        commands: ShellProcessRegistry, logger: Logger
+    ) -> [DispatchSourceSignal] {
+        [SIGINT, SIGTERM].map { number in
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(
+                signal: number, queue: DispatchQueue(label: "judge.interrupt"))
+            source.setEventHandler {
+                let name = number == SIGINT ? "Ctrl+C" : "SIGTERM"
+                let killed = commands.killAll(reason: "judge 收到 \(name)，已中止")
+                logger.log(
+                    killed > 0
+                        ? "收到 \(name)，已終止 \(killed) 個正在執行的指令，結束。"
+                        : "收到 \(name)，結束。")
+                exit(128 + number)
+            }
+            source.resume()
+            return source
+        }
     }
 
     static func agentsHint(home: String) -> String {
