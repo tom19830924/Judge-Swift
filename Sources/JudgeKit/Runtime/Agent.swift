@@ -19,6 +19,15 @@ public actor Agent {
     var sessions: [String: ActiveSession] = [:]
     /// 每個聊天室最新排進去的工作，串起來確保同一個聊天室一次只處理一則訊息
     var queues: [String: Queued] = [:]
+    /// 每個聊天室「正在執行」的那一輪。``queues`` 存的是最新排進來的，可能還卡在
+    /// `await previous` 等著輪到它；要中止的是正在跑的這個，兩者不是同一個。
+    var running: [String: Running] = [:]
+    /// 每個聊天室「這個編號以前排進來的訊息都不要做了」。
+    /// 中止時連排隊中的一起丟掉：那些是用戶喊停之前講的話。
+    var droppedBefore: [String: Int] = [:]
+    /// 不排隊、收到就處理的工作（目前只有 /stop）。``drain()`` 也要等它們，
+    /// 否則測試會在回應送出之前就結束。
+    var urgent: [Int: Task<Void, Never>] = [:]
     var nextQueueId = 0
     /// 一則訊息最多做幾輪推論，防止工具迴圈停不下來。建好就不會變，所以不需要隔離。
     nonisolated let maxSteps: Int
@@ -36,6 +45,14 @@ public actor Agent {
     /// 撞到步數上限時，那顆按鈕送出的字。等同用戶自己打，所以不需要額外的指令。
     public static let continueWord = "繼續"
 
+    /// 中止目前這一輪。單獨列出來是因為它要在進佇列之前就被認出來。
+    public static let stopCommand = Command(name: "stop", description: "停止目前正在做的事")
+
+    /// 中止後寫進上下文的系統備註
+    static let stoppedNote =
+        "[系統備註] 上一輪處理被用戶用 /stop 中止，沒有做完。除非用戶要求，不要接著做；"
+        + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
+
     /// 進行中的一段對話：基本資料加上送給模型的完整上下文
     struct ActiveSession {
         var info: SessionInfo
@@ -46,6 +63,15 @@ public actor Agent {
     struct Queued {
         var id: Int
         var task: Task<Void, Never>
+    }
+
+    /// 正在執行的一輪：取消用的 task，加上那一輪的狀態訊息。
+    ///
+    /// 狀態訊息要一起記著，因為收尾必須由 ``stopNow(chatID:)`` 那一側做——
+    /// 被取消的 task 自己已經送不出任何訊息了。
+    struct Running {
+        var task: Task<Void, Never>
+        var status: TurnStatus
     }
 
     public init(
@@ -73,21 +99,43 @@ public actor Agent {
 
     /// 收到訊息就排進該聊天室的佇列，馬上回來繼續收下一則
     public func handleMessage(_ incoming: IncomingMessage) {
-        let previous = queues[incoming.chatID]?.task
         nextQueueId += 1
         let id = nextQueueId
+        // 中止一定要在進佇列之前攔下來：排進去的話得等那一輪跑完才輪到它，
+        // 等於在事情做完之後才被聽到，跟沒有這個指令一樣
+        guard !Self.isStopCommand(incoming.text) else {
+            urgent[id] = Task { [weak self] in
+                await self?.stopNow(chatID: incoming.chatID)
+                await self?.finishUrgent(id: id)
+            }
+            return
+        }
+        let previous = queues[incoming.chatID]?.task
         let task = Task { [weak self] in
             await previous?.value
-            await self?.process(incoming)
+            await self?.process(incoming, queueID: id)
             await self?.finishQueue(chatID: incoming.chatID, id: id)
         }
         queues[incoming.chatID] = Queued(id: id, task: task)
     }
 
+    /// 中止不走 ``runCommand(_:chatID:)`` 那套解析：它在佇列裡面才分流，太晚了
+    static func isStopCommand(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines) == stopCommand.slashed
+    }
+
     /// 等所有排隊中的訊息處理完（測試用）
     public func drain() async {
-        while let queued = queues.values.first {
-            await queued.task.value
+        while true {
+            if let queued = queues.values.first {
+                await queued.task.value
+                continue
+            }
+            if let task = urgent.values.first {
+                await task.value
+                continue
+            }
+            return
         }
     }
 
@@ -118,23 +166,47 @@ public actor Agent {
         if queues[chatID]?.id == id { queues[chatID] = nil }
     }
 
-    func process(_ incoming: IncomingMessage) async {
+    func finishUrgent(id: Int) {
+        urgent[id] = nil
+    }
+
+    func process(_ incoming: IncomingMessage, queueID: Int) async {
         let chatID = incoming.chatID
+        // 用戶已經喊停了，這則是喊停之前排進來的，做了也不是他現在要的
+        guard queueID > droppedBefore[chatID] ?? 0 else {
+            logger.log(tag: chatID, "已中止，跳過排隊中的訊息")
+            return
+        }
         let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("/") {
             await runCommand(text, chatID: chatID)
             return
         }
 
+        let started = ContinuousClock.now
+        let status = TurnStatus(
+            channel: channel, chatID: chatID, started: started,
+            tick: statusTick, logger: logger)
+        // 推論本體放進一個可以取消的 Task，/stop 取消的就是它。
+        // 不能直接取消佇列裡那個：那個存的是最新排進來的，不是正在跑的這個。
+        let work = Task { [weak self] in
+            guard let self else { return }
+            await runMessage(chatID: chatID, text: text, status: status, started: started)
+        }
+        running[chatID] = Running(task: work, status: status)
+        await work.value
+        running[chatID] = nil
+    }
+
+    /// 真正處理一則用戶訊息。被 ``process(_:queueID:)`` 包在可取消的 Task 裡跑。
+    func runMessage(
+        chatID: String, text: String, status: TurnStatus, started: ContinuousClock.Instant
+    ) async {
         let typing = startTyping(chatID: chatID)
         defer { typing.cancel() }
 
         let turnLog = TurnLog(logger: logger, chatID: chatID)
         var stats = TurnStats()
-        let started = ContinuousClock.now
-        let status = TurnStatus(
-            channel: channel, chatID: chatID, started: started,
-            tick: statusTick, logger: logger)
         await status.start()
         turnLog.start()
         do {
@@ -149,12 +221,47 @@ public actor Agent {
             // 已經寫進資料庫的部分留著，但記憶體裡的上下文可能停在半截的工具呼叫上，
             // 補成「中斷」才不會讓下一則訊息被 API 拒絕
             repairHistory(chatID: chatID)
+            // 被中止不是出錯。狀態訊息和給用戶的回報都由 stopNow 那側做：
+            // 這個 Task 已經被取消，送訊息出去只會再失敗一次
+            guard !(error is CancellationError || Task.isCancelled) else {
+                await noteStopped(chatID: chatID)
+                turnLog.finish(
+                    steps: stats.steps, elapsed: ContinuousClock.now - started, error: "已被用戶中止")
+                return
+            }
             await status.finish(.failed(error.readableMessage))
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started,
                 error: error.readableMessage)
             try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
         }
+    }
+
+    /// 中止目前這一輪，並把排隊中的訊息一起丟掉。
+    ///
+    /// 不排隊、收到就處理（攔截在 ``handleMessage(_:)``）。取消會一路傳到模型請求和
+    /// 正在跑的指令：指令那側會對整個程序群組送訊號，連它開出來的子孫一起停。
+    func stopNow(chatID: String) async {
+        // 喊停之前排進來的都不做了。沒有正在跑的那一輪時也要設，
+        // 否則排隊中的訊息會在「現在沒有正在處理的工作」之後接著跑起來
+        droppedBefore[chatID] = nextQueueId
+        guard let running = running[chatID] else {
+            try? await channel.send(chatID: chatID, text: "現在沒有正在處理的工作。")
+            return
+        }
+        running.task.cancel()
+        // 不等它收完尾：取消要立刻回報，用戶才知道喊停有被聽到
+        await running.status.finish(.cancelled)
+        try? await channel.send(chatID: chatID, text: "⏹ 已中止。")
+    }
+
+    /// 中止後在上下文留一則系統備註，否則模型下一輪會若無其事接著做
+    /// （照 TS 版的 `STOPPED_NOTE`）。
+    ///
+    /// 先修補上下文再寫備註：順序反過來的話，備註會併進半截的工具呼叫裡。
+    func noteStopped(chatID: String) async {
+        repairHistory(chatID: chatID)
+        try? await append(.user(Self.stoppedNote), chatID: chatID)
     }
 
     /// 把目前的上下文修成 API 接受的形狀。跟重啟後讀回來時做的是同一件事。
@@ -171,6 +278,10 @@ public actor Agent {
         chatID: String, log: TurnLog, status: TurnStatus, stats: inout TurnStats
     ) async throws -> TurnStatus.Outcome {
         for step in 1...max(maxSteps, 1) {
+            // 中止要在這裡自己認出來，不能指望下面那兩個呼叫替我們發現：
+            // 工具把「被取消」當成一次失敗的呼叫回報給模型，不會往上丟；
+            // 模型那側會不會察覺取消，則要看各家實作。
+            try Task.checkCancellation()
             let history = sessions[chatID]?.history ?? []
             log.request(step: step, historyCount: history.count)
             // 實測真正久的是等模型回應，所以每步送出請求時就更新
@@ -309,6 +420,7 @@ public actor Agent {
     /// 這是唯一的事實來源：``runCommand(_:chatID:)`` 的分支要跟這份清單一致，
     /// 有測試會檢查。加指令時兩邊一起改。
     public static let commands: [Command] = [
+        stopCommand,
         Command(name: "new", description: "開新的對話"),
         Command(name: "resume", description: "恢復之前的對話"),
         Command(name: "rename", description: "幫目前的對話取名稱，不帶名稱就由模型取"),
@@ -320,6 +432,10 @@ public actor Agent {
         let name = parts.first.map(String.init) ?? text
         let argument = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
         switch name {
+        case Self.stopCommand.slashed:
+            // 正常情況下 handleMessage 已經攔下來了，這裡是為了讓指令清單的每一項
+            // 都真的有對應的分支（有測試在檢查）
+            await stopNow(chatID: chatID)
         case "/new":
             sessions[chatID] = nil
             try? await channel.send(chatID: chatID, text: "✨ 已開新的對話。之前的對話都還在，打 /resume 可以切回去。")

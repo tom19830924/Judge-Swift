@@ -62,12 +62,15 @@ actor TurnStatus {
         case done
         /// 撞到步數上限，沒做完就停了
         case limited
+        /// 用戶按了 /stop，中途停下
+        case cancelled
         case failed(String)
 
         var headline: String {
             switch self {
             case .done: return "✅ 完成"
             case .limited: return "🚧 已達步數上限"
+            case .cancelled: return "⏹ 已中止"
             case .failed: return "⚠️ 出錯了"
             }
         }

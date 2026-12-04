@@ -704,3 +704,136 @@ struct AgentSessionTests {
         #expect(await channel.sent.isEmpty)
     }
 }
+
+@Suite("Agent 的中止")
+struct AgentStopTests {
+    func makeAgent(
+        model: FakeModel, channel: FakeChannel, tools: [any Tool] = [],
+    ) async throws -> Agent {
+        Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            tools: tools, statusTick: .milliseconds(10), logger: .silent
+        ) { "系統提示" }
+    }
+
+    func message(_ text: String) -> IncomingMessage {
+        IncomingMessage(chatID: "1", userID: "42", text: text)
+    }
+
+    /// 會跑很久的一輪：模型先叫工具，工具卡住不回來
+    func slowTurn() -> (FakeTool, FakeModel) {
+        (
+            FakeTool(duration: .seconds(30)),
+            FakeModel(replies: [.toolCall("fake_tool"), .text("中止之後不該送出這句")])
+        )
+    }
+
+    @Test("/stop 中止正在跑的那一輪")
+    func cancelsRunningTurn() async throws {
+        let (tool, model) = slowTurn()
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        let texts = await channel.sentTexts
+        #expect(texts.contains("⏹ 已中止。"))
+        #expect(texts.contains("中止之後不該送出這句") == false, "中止之後還是把模型的回覆送出去了")
+    }
+
+    @Test("中止不會排隊，不用等那一輪跑完")
+    func doesNotQueueBehindTheRunningTurn() async throws {
+        let (tool, model) = slowTurn()
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("/stop"))
+
+        // 不呼叫 drain：中止必須在那一輪還卡著的時候就回應，排進佇列的話這裡會等不到
+        try await waitUntil { await channel.sentTexts.contains("⏹ 已中止。") }
+        await agent.drain()
+    }
+
+    @Test("狀態訊息收在「已中止」，不會留下停在半路的處理中")
+    func statusEndsAsCancelled() async throws {
+        let (tool, model) = slowTurn()
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await channel.finalStatuses.isEmpty == false }
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        #expect(await channel.finalStatuses.first?.contains("⏹ 已中止") == true)
+    }
+
+    @Test("中止時連排隊中的訊息一起丟掉")
+    func dropsQueuedMessages() async throws {
+        let (tool, model) = slowTurn()
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        // 這則排在後面，用戶喊停之後就不該再做
+        await agent.handleMessage(message("還有這件事"))
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        let asked = await model.requests.flatMap(\.messages).map(\.text)
+        #expect(asked.contains { $0.contains("還有這件事") } == false, "排隊中的訊息在中止之後還是被處理了")
+    }
+
+    @Test("中止後上下文留下系統備註，模型下一輪不會自己接著做")
+    func leavesStoppedNote() async throws {
+        let tool = FakeTool(duration: .seconds(30))
+        let model = FakeModel(
+            replies: [.toolCall("fake_tool"), .text("不該出現"), .text("收到")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        // 中止之後的下一則訊息，送出去的上下文裡要看得到那則備註
+        await agent.handleMessage(message("再來"))
+        await agent.drain()
+        let latest = try #require(await model.requests.last)
+        #expect(latest.messages.contains { $0.text.contains("[系統備註]") })
+    }
+
+    @Test("沒有正在處理的工作時講清楚")
+    func explainsWhenNothingIsRunning() async throws {
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
+
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        #expect(await channel.sentTexts == ["現在沒有正在處理的工作。"])
+    }
+
+    @Test("中止之後還能繼續對話")
+    func keepsWorkingAfterStop() async throws {
+        let (tool, model) = slowTurn()
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        await agent.handleMessage(message("換一件事"))
+        await agent.drain()
+        #expect(await channel.sentTexts.contains("中止之後不該送出這句"), "中止只該停掉那一輪，不是停掉整個代理人")
+    }
+}
