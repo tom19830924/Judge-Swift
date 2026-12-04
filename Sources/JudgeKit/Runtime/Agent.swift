@@ -28,6 +28,14 @@ public actor Agent {
     /// 不排隊、收到就處理的工作（目前只有 /stop）。``drain()`` 也要等它們，
     /// 否則測試會在回應送出之前就結束。
     var urgent: [Int: Task<Void, Never>] = [:]
+    /// 每個聊天室「現在還能併進去的那一批」的編號。
+    /// 那一批開始處理、或是收到指令時就關掉，之後的訊息另外開一批。
+    var openBatch: [String: Int] = [:]
+    /// 批次編號 → 還沒併進上下文的訊息。
+    ///
+    /// 排隊的那件工作和 ``takeWaiting(chatID:)`` 都看這裡，誰先拿到就由誰處理；
+    /// 被拿走之後另一邊會看到空的，自動跳過，所以同一批話不會被講兩次。
+    var pending: [Int: [String]] = [:]
     var nextQueueId = 0
     /// 一則訊息最多做幾輪推論，防止工具迴圈停不下來。建好就不會變，所以不需要隔離。
     nonisolated let maxSteps: Int
@@ -110,13 +118,35 @@ public actor Agent {
             }
             return
         }
-        let previous = queues[incoming.chatID]?.task
+        let chatID = incoming.chatID
+        let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("/") {
+            // 指令之後來的文字要排在指令後面，不能併進指令之前的那一批
+            openBatch[chatID] = nil
+            enqueue(chatID: chatID, id: id) { await $0.runCommand(text, chatID: chatID) }
+            return
+        }
+        // 已經有一批在等就併進去：連打的訊息一起推論、只回一次，
+        // 而且正在跑的那一輪會在下一步開頭把它們接走
+        if let open = openBatch[chatID] {
+            pending[open, default: []].append(text)
+            return
+        }
+        openBatch[chatID] = id
+        pending[id] = [text]
+        enqueue(chatID: chatID, id: id) { await $0.processBatch(chatID: chatID, batchID: id) }
+    }
+
+    /// 排進該聊天室的佇列，接在前一件工作後面
+    func enqueue(chatID: String, id: Int, work: @escaping @Sendable (Agent) async -> Void) {
+        let previous = queues[chatID]?.task
         let task = Task { [weak self] in
             await previous?.value
-            await self?.process(incoming, queueID: id)
-            await self?.finishQueue(chatID: incoming.chatID, id: id)
+            guard let self else { return }
+            await work(self)
+            await finishQueue(chatID: chatID, id: id)
         }
-        queues[incoming.chatID] = Queued(id: id, task: task)
+        queues[chatID] = Queued(id: id, task: task)
     }
 
     /// 中止不走 ``runCommand(_:chatID:)`` 那套解析：它在佇列裡面才分流，太晚了
@@ -170,18 +200,17 @@ public actor Agent {
         urgent[id] = nil
     }
 
-    func process(_ incoming: IncomingMessage, queueID: Int) async {
-        let chatID = incoming.chatID
-        // 用戶已經喊停了，這則是喊停之前排進來的，做了也不是他現在要的
-        guard queueID > droppedBefore[chatID] ?? 0 else {
+    func processBatch(chatID: String, batchID: Int) async {
+        // 用戶已經喊停了，這批是喊停之前排進來的，做了也不是他現在要的
+        guard batchID > droppedBefore[chatID] ?? 0 else {
             logger.log(tag: chatID, "已中止，跳過排隊中的訊息")
             return
         }
-        let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("/") {
-            await runCommand(text, chatID: chatID)
-            return
-        }
+        // 開始處理了，之後進來的訊息要另外開一批
+        if openBatch[chatID] == batchID { openBatch[chatID] = nil }
+        let texts = pending.removeValue(forKey: batchID) ?? []
+        // 空的代表上一輪已經在某一步把這批話接走了，這裡就沒事做
+        guard !texts.isEmpty else { return }
 
         let started = ContinuousClock.now
         let status = TurnStatus(
@@ -191,16 +220,16 @@ public actor Agent {
         // 不能直接取消佇列裡那個：那個存的是最新排進來的，不是正在跑的這個。
         let work = Task { [weak self] in
             guard let self else { return }
-            await runMessage(chatID: chatID, text: text, status: status, started: started)
+            await runMessage(chatID: chatID, texts: texts, status: status, started: started)
         }
         running[chatID] = Running(task: work, status: status)
         await work.value
         running[chatID] = nil
     }
 
-    /// 真正處理一則用戶訊息。被 ``process(_:queueID:)`` 包在可取消的 Task 裡跑。
+    /// 真正處理一批用戶訊息。被 ``processBatch(chatID:batchID:)`` 包在可取消的 Task 裡跑。
     func runMessage(
-        chatID: String, text: String, status: TurnStatus, started: ContinuousClock.Instant
+        chatID: String, texts: [String], status: TurnStatus, started: ContinuousClock.Instant
     ) async {
         let typing = startTyping(chatID: chatID)
         defer { typing.cancel() }
@@ -210,8 +239,9 @@ public actor Agent {
         await status.start()
         turnLog.start()
         do {
-            try await startSessionIfNeeded(chatID: chatID, firstText: text)
-            try await append(.user(text), chatID: chatID)
+            try await startSessionIfNeeded(chatID: chatID, firstText: texts.first ?? "")
+            // 連續的用戶訊息在上下文裡會併成一則（``append(_:chatID:usage:)``）
+            for text in texts { try await append(.user(text), chatID: chatID) }
             let outcome = try await runTurn(
                 chatID: chatID, log: turnLog, status: status, stats: &stats)
             await status.finish(outcome)
@@ -255,6 +285,18 @@ public actor Agent {
         try? await channel.send(chatID: chatID, text: "⏹ 已中止。")
     }
 
+    /// 把排隊中的訊息併進目前的上下文，不用等這一輪做完。
+    ///
+    /// 留下一個空的批次而不是整個刪掉：排在佇列裡的那件工作會看到空的就跳過，
+    /// 這批話才不會被處理第二次。
+    func takeWaiting(chatID: String) async throws {
+        guard let open = openBatch[chatID], let texts = pending[open], !texts.isEmpty else { return }
+        pending[open] = []
+        openBatch[chatID] = nil
+        for text in texts { try await append(.user(text), chatID: chatID) }
+        logger.log(tag: chatID, "把 \(texts.count) 則新訊息併進這一輪")
+    }
+
     /// 中止後在上下文留一則系統備註，否則模型下一輪會若無其事接著做
     /// （照 TS 版的 `STOPPED_NOTE`）。
     ///
@@ -282,6 +324,10 @@ public actor Agent {
             // 工具把「被取消」當成一次失敗的呼叫回報給模型，不會往上丟；
             // 模型那側會不會察覺取消，則要看各家實作。
             try Task.checkCancellation()
+            // 工具執行期間傳來的訊息，在下一次請求之前併進來，不用等這一輪做完。
+            // 放在這裡是因為此刻上下文一定是完整的：上一步的工具結果已經寫回去了，
+            // 不會把用戶的話插在半截的工具呼叫中間（那樣 API 會拒絕）。
+            if step > 1 { try await takeWaiting(chatID: chatID) }
             let history = sessions[chatID]?.history ?? []
             log.request(step: step, historyCount: history.count)
             // 實測真正久的是等模型回應，所以每步送出請求時就更新

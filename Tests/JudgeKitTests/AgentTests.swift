@@ -35,11 +35,13 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
+        // 分兩次送出：連打的話會併成同一批，變成只有一次請求（見「連打的訊息併成一批」）
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.drain()
         await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
         await agent.drain()
 
-        let second = await model.requests[1]
+        let second = try #require(await model.requests.last)
         #expect(second.messages == [.user("A"), .assistant("一"), .user("B")])
     }
 
@@ -149,8 +151,8 @@ struct AgentTests {
         }
     }
 
-    @Test("同一個聊天室的訊息依序處理")
-    func processesInOrder() async throws {
+    @Test("連打的訊息併成一批，一起推論只回一次")
+    func batchesRapidMessages() async throws {
         let model = FakeModel(replies: [.text("一"), .text("二"), .text("三")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
@@ -158,7 +160,24 @@ struct AgentTests {
             await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
         }
         await agent.drain()
-        #expect(await channel.sentTexts == ["一", "二", "三"])
+
+        // 連打三則就回三次很吵，而且前兩次的回覆是在看不到後面那兩則的情況下產生的
+        #expect(await channel.sentTexts == ["一"])
+        #expect(await model.requests.count == 1)
+        let asked = try #require(await model.requests.first).messages.map(\.text).joined()
+        #expect(asked.contains("A") && asked.contains("B") && asked.contains("C"))
+    }
+
+    @Test("分開傳的訊息還是分開處理，順序不變")
+    func processesSeparateMessagesInOrder() async throws {
+        let model = FakeModel(replies: [.text("一"), .text("二")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel)
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.drain()
+        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
+        await agent.drain()
+        #expect(await channel.sentTexts == ["一", "二"])
     }
 
     @Test("每一輪都送一則狀態訊息，全程只改寫那一則")
@@ -835,5 +854,91 @@ struct AgentStopTests {
         await agent.handleMessage(message("換一件事"))
         await agent.drain()
         #expect(await channel.sentTexts.contains("中止之後不該送出這句"), "中止只該停掉那一輪，不是停掉整個代理人")
+    }
+}
+
+@Suite("Agent 的插話")
+struct AgentInterjectionTests {
+    func makeAgent(
+        model: FakeModel, channel: FakeChannel, tools: [any Tool] = [],
+    ) async throws -> Agent {
+        Agent(
+            model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
+            tools: tools, statusTick: .milliseconds(10), logger: .silent
+        ) { "系統提示" }
+    }
+
+    func message(_ text: String) -> IncomingMessage {
+        IncomingMessage(chatID: "1", userID: "42", text: text)
+    }
+
+    @Test("工具執行期間傳來的訊息，下一步就併進上下文")
+    func mergesWhileToolRuns() async throws {
+        let tool = FakeTool(duration: .milliseconds(300))
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("重構整個專案"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("補充：不要動 Package.swift"))
+        await agent.drain()
+
+        let requests = await model.requests
+        #expect(requests.count == 2, "插話不該讓它重新推論一次")
+        let second = try #require(requests.last).messages.map(\.text).joined()
+        #expect(second.contains("不要動 Package.swift"), "插話沒有在下一步被併進去")
+    }
+
+    @Test("插話只回一次，不會變成另外一輪")
+    func interjectionDoesNotStartASecondTurn() async throws {
+        let tool = FakeTool(duration: .milliseconds(300))
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("重構整個專案"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("補充一句"))
+        await agent.drain()
+
+        #expect(await channel.sentTexts == ["做完了"])
+    }
+
+    @Test("插話不會卡在半截的工具呼叫中間，上下文的形狀仍然合法")
+    func keepsHistoryShapeValid() async throws {
+        let tool = FakeTool(duration: .milliseconds(300))
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("插一句"))
+        await agent.drain()
+
+        // 工具呼叫的下一則一定要是帶工具結果的用戶訊息，插話只能併進那一則，
+        // 不能自己插在中間——插錯位置的話 API 會整個拒絕
+        let messages = try #require(await model.requests.last).messages
+        #expect(messages.map(\.role) == [.user, .assistant, .user])
+        #expect(messages.last?.text.contains("插一句") == true)
+    }
+
+    @Test("工具執行期間連打多則，一次全部併進去")
+    func mergesSeveralInterjections() async throws {
+        let tool = FakeTool(duration: .milliseconds(300))
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("補充一"))
+        await agent.handleMessage(message("補充二"))
+        await agent.drain()
+
+        let second = try #require(await model.requests.last).messages.map(\.text).joined()
+        #expect(second.contains("補充一") && second.contains("補充二"))
+        #expect(await model.requests.count == 2)
     }
 }
