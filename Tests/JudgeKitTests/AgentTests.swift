@@ -941,4 +941,55 @@ struct AgentInterjectionTests {
         #expect(second.contains("補充一") && second.contains("補充二"))
         #expect(await model.requests.count == 2)
     }
+
+    @Test("等模型回應的期間插話，那次請求作廢，重新帶著新訊息問一次")
+    func interruptsTheModelRequest() async throws {
+        let model = FakeModel(replies: [.text("回答")], duration: .milliseconds(300))
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel)
+
+        await agent.handleMessage(message("第一句"))
+        try await waitUntil { await model.requests.count == 1 }
+        await agent.handleMessage(message("等等，補一句"))
+        await agent.drain()
+
+        // 問了兩次（第一次作廢），但用戶只收到一次回覆
+        #expect(await model.requests.count == 2)
+        #expect(await channel.sentTexts == ["回答"])
+        // 真正重要的是：送出去的那次看得到補充
+        let second = try #require(await model.requests.last).messages.map(\.text).joined()
+        #expect(second.contains("第一句") && second.contains("補一句"))
+    }
+
+    @Test("被打斷的那一輪，狀態訊息說明是重新推論，不會留在半路")
+    func interruptedStatusIsExplained() async throws {
+        let model = FakeModel(replies: [.text("舊的答案"), .text("新的答案")], duration: .milliseconds(300))
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel)
+
+        await agent.handleMessage(message("第一句"))
+        try await waitUntil { await channel.statuses.isEmpty == false }
+        await agent.handleMessage(message("等等，補一句"))
+        await agent.drain()
+
+        #expect(await channel.finalStatuses.first?.contains("🔀 收到新訊息") == true)
+    }
+
+    @Test("插話不會把正在跑的指令殺掉")
+    func doesNotKillRunningTool() async throws {
+        let tool = FakeTool(duration: .milliseconds(300))
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("補一句"))
+        await agent.drain()
+
+        // 工具跑完了才繼續，不是被中斷：中斷的話工具結果會是「已被中止」
+        let second = try #require(await model.requests.last).messages.map(\.text).joined()
+        #expect(second.contains("已被中止") == false, "插話把跑到一半的指令殺掉了")
+        #expect(await channel.sentTexts == ["做完了"])
+    }
 }

@@ -76,11 +76,15 @@ public actor FakeModel: ModelClient {
 
     public nonisolated let model: String
     private var replies: [Reply]
+    /// 回答之前先等多久。測「等模型回應的期間發生了什麼事」時調大一點；
+    /// 用 Task.sleep，所以取消得掉。
+    private let duration: Duration
     public private(set) var requests: [ModelRequest] = []
 
-    public init(model: String = "fake-model", replies: [Reply]) {
+    public init(model: String = "fake-model", replies: [Reply], duration: Duration = .zero) {
         self.model = model
         self.replies = replies
+        self.duration = duration
     }
 
     public init(model: String = "fake-model", reply: String) {
@@ -89,6 +93,7 @@ public actor FakeModel: ModelClient {
 
     public func complete(_ request: ModelRequest) async throws -> ModelResponse {
         requests.append(request)
+        if duration > .zero { try await Task.sleep(for: duration) }
         guard !replies.isEmpty else {
             return ModelResponse(text: "（沒有預備的回應）", stopReason: .end)
         }

@@ -31,6 +31,9 @@ public actor Agent {
     /// 每個聊天室「現在還能併進去的那一批」的編號。
     /// 那一批開始處理、或是收到指令時就關掉，之後的訊息另外開一批。
     var openBatch: [String: Int] = [:]
+    /// 每個聊天室正在等回應的那次模型請求。收到新訊息要中止它，
+    /// 否則模型是在看不到那句話的情況下決定下一步，白跑一步。
+    var thinking: [String: Task<ModelResponse, any Error>] = [:]
     /// 批次編號 → 還沒併進上下文的訊息。
     ///
     /// 排隊的那件工作和 ``takeWaiting(chatID:)`` 都看這裡，誰先拿到就由誰處理；
@@ -126,6 +129,9 @@ public actor Agent {
             enqueue(chatID: chatID, id: id) { await $0.runCommand(text, chatID: chatID) }
             return
         }
+        // 模型還在想的話就中止它：這一輪已經問出去的東西看不到這句話，
+        // 讓它作廢，由帶著新訊息的那一輪重新問一次，用戶只會收到一次回覆
+        thinking[chatID]?.cancel()
         // 已經有一批在等就併進去：連打的訊息一起推論、只回一次，
         // 而且正在跑的那一輪會在下一步開頭把它們接走
         if let open = openBatch[chatID] {
@@ -333,8 +339,16 @@ public actor Agent {
             // 實測真正久的是等模型回應，所以每步送出請求時就更新
             await status.record(step: step)
             let started = ContinuousClock.now
-            let response = try await model.complete(
-                ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs))
+            guard
+                let response = try await think(
+                    chatID: chatID,
+                    request: ModelRequest(
+                        system: systemPrompt(), messages: history, tools: toolSpecs))
+            else {
+                // 被新訊息打斷：不回覆，也不收尾。上下文停在用戶訊息或工具結果上，
+                // 形狀是合法的，帶著新訊息的那一輪會從這裡接著問
+                return .interrupted
+            }
             let calls = response.toolCalls
             stats.record(response.usage)
             log.response(step: step, elapsed: ContinuousClock.now - started, usage: response.usage)
@@ -375,6 +389,28 @@ public actor Agent {
             chatID: chatID, text: "已達單則訊息的步數上限（\(maxSteps)），先停在這裡。",
             buttons: [ChoiceButton(Self.continueWord)])
         return .limited
+    }
+
+    /// 問模型。期間收到新訊息會中止這次請求並回傳 nil，呼叫端要放棄這一輪。
+    ///
+    /// 要跟 /stop 分開：/stop 取消的是外層那個 Task，這裡要往上丟；
+    /// 新訊息只中止 ``thinking`` 裡這一個請求，外層沒有被取消，所以回 nil。
+    func think(chatID: String, request: ModelRequest) async throws -> ModelResponse? {
+        let task = Task { try await model.complete(request) }
+        thinking[chatID] = task
+        defer { thinking[chatID] = nil }
+        do {
+            // 外層被 /stop 取消時，這個子 Task 不會自動跟著取消（它不是結構化的子任務），
+            // 所以要自己轉手下去
+            return try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+        } catch is CancellationError {
+            try Task.checkCancellation()
+            return nil
+        }
     }
 
     /// 執行一個工具。失敗不中斷整輪：把錯誤訊息回給模型，讓它換個做法。

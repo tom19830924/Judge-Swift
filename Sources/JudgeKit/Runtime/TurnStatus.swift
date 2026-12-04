@@ -64,6 +64,8 @@ actor TurnStatus {
         case limited
         /// 用戶按了 /stop，中途停下
         case cancelled
+        /// 推論期間收到新訊息，這一輪作廢，由帶著新訊息的那一輪接手
+        case interrupted
         case failed(String)
 
         var headline: String {
@@ -71,6 +73,7 @@ actor TurnStatus {
             case .done: return "✅ 完成"
             case .limited: return "🚧 已達步數上限"
             case .cancelled: return "⏹ 已中止"
+            case .interrupted: return "🔀 收到新訊息，重新推論"
             case .failed: return "⚠️ 出錯了"
             }
         }
