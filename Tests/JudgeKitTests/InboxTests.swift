@@ -104,4 +104,37 @@ struct InboxTests {
         #expect(inbox.isDropped(batch: 6, chatID: "1") == false)
         #expect(inbox.isDropped(batch: 5, chatID: "2") == false)
     }
+
+    @Test("喊停時開著的那一批一起關掉，之後的訊息另開一批")
+    func dropClosesOpenBatch() {
+        var inbox = Inbox()
+        _ = inbox.add("一", chatID: "1", id: 1)
+        inbox.drop(through: 2, chatID: "1")
+        let opened = inbox.add("二", chatID: "1", id: 3)
+
+        #expect(opened)
+        #expect(inbox.waitingCount(chatID: "1") == 1)
+    }
+
+    @Test("喊停之後才開的那一批不會被關掉")
+    func dropKeepsLaterBatch() {
+        var inbox = Inbox()
+        _ = inbox.add("一", chatID: "1", id: 3)
+        inbox.drop(through: 2, chatID: "1")
+        let opened = inbox.add("二", chatID: "1", id: 4)
+
+        #expect(opened == false)
+        #expect(inbox.waitingCount(chatID: "1") == 2)
+    }
+
+    @Test("被丟掉的那一批清掉之後拿不到東西")
+    func discardRemovesBatch() {
+        var inbox = Inbox()
+        _ = inbox.add("一", chatID: "1", id: 1)
+        inbox.drop(through: 1, chatID: "1")
+        inbox.discard(batch: 1)
+        let batch = inbox.take(batch: 1, chatID: "1")
+
+        #expect(batch.isEmpty)
+    }
 }

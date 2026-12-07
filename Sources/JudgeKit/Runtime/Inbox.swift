@@ -44,8 +44,17 @@ struct Inbox {
     }
 
     /// 丟掉這個編號以前（含）排進來的批次。用戶喊停時用：那些是喊停之前講的話。
+    ///
+    /// 開著的那一批也在其中的話要一起關掉：不關的話，喊停之後打的字會被併進這個
+    /// 已經丟掉的批次，永遠不會被處理，聊天室看起來就像卡死了。
     mutating func drop(through id: Int, chatID: String) {
         droppedThrough[chatID] = id
+        if let batch = open[chatID], batch <= id { open[chatID] = nil }
+    }
+
+    /// 被丟掉的那一批輪到時，清掉它的訊息
+    mutating func discard(batch id: Int) {
+        pending[id] = nil
     }
 
     /// 處理這一批的工作輪到了，把整批拿走。之後進來的訊息另外開一批。

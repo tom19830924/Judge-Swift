@@ -313,6 +313,29 @@ struct AgentStopTests {
         #expect(asked.contains { $0.contains("還有這件事") } == false, "排隊中的訊息在中止之後還是被處理了")
     }
 
+    @Test("工具執行期間插話再按停止，之後打的字照樣會處理")
+    func keepsWorkingAfterInterjectionAndStop() async throws {
+        let (tool, model) = slowTurn()
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        // 這句排進一個開著的批次，喊停時跟著被丟掉
+        await agent.handleMessage(message("等一下"))
+        await agent.handleMessage(stopPress())
+        await agent.drain()
+
+        // 以前這句會被併進那個已經丟掉的批次，永遠不會被處理
+        await agent.handleMessage(message("換一件事"))
+        await agent.drain()
+
+        let asked = await model.requests.flatMap(\.messages).map(\.text)
+        #expect(asked.contains { $0.contains("換一件事") }, "喊停之後打的字沒有被處理")
+        #expect(asked.contains { $0.contains("等一下") } == false, "喊停之前排隊的訊息不該被處理")
+        #expect(await channel.sentTexts.contains("中止之後不該送出這句"))
+    }
+
     @Test("中止後上下文留下系統備註，模型下一輪不會自己接著做")
     func leavesStoppedNote() async throws {
         let tool = FakeTool(duration: .seconds(30))

@@ -11,7 +11,7 @@
 ## 現在到哪了
 
 Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 工具迴圈 → 回覆，
-對話存 SQLite，重啟接得回來。測試 391 個全綠，lint 乾淨。
+對話存 SQLite，重啟接得回來。測試 395 個全綠，lint 乾淨。
 
 - **模組**：`Foundry` / `HTTPKit` / `SQLiteKit`（通用）、`AnthropicKit` / `TelegramKit`（SDK）、
   `JudgeKit`（Core / Adapters / Runtime / Tools / Commands）、`JudgeCLI`。
@@ -93,11 +93,6 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 - 互動式 setup：`judge setup <名稱>`，現在只能手寫 config.json 和 .env。
 
 ### 零碎的
-
-- **中止後聊天室會卡死（已確認的 bug）**：工具執行期間插一句話、接著按停止，之後打的字
-  都不會再有回應，要打一句指令或重啟才恢復。原因是被丟棄的那一批沒有關掉
-  （`Inbox.drop` 只記編號，`open` 還指著它），後面的訊息全被併進一個永遠不會處理的批次。
-  修法是丟棄時一併關掉並清掉那些批次，補一個「插話 → 停止 → 再打字」的測試。
 
 - **撞到 `max_tokens` 是無聲的**：`maxTokens` 預設 16,000，而工具參數也算輸出，
   `write_file` 整份重寫大檔時很接近上限。API 回 `stop_reason: "max_tokens"`、

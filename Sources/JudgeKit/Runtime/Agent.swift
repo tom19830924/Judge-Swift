@@ -163,6 +163,7 @@ public actor Agent: TurnHost {
     func processBatch(chatID: String, batchID: Int) async {
         // 用戶已經喊停了，這批是喊停之前排進來的，做了也不是他現在要的
         guard !inbox.isDropped(batch: batchID, chatID: chatID) else {
+            inbox.discard(batch: batchID)
             logger.log(tag: chatID, "已中止，跳過排隊中的訊息")
             return
         }
