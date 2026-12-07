@@ -1,0 +1,238 @@
+import Foundation
+import Foundry
+
+/// 一輪推論要 ``Agent`` 配合的兩件事。
+///
+/// 兩件都牽涉到「推論期間又收到新訊息」，那是 Agent 收訊息那一側才看得到的事，
+/// 所以由 Agent 實作，``TurnRunner`` 不用認識佇列和批次。
+protocol TurnHost: Sendable {
+    /// 拿走這一輪執行期間排進來、還沒併進上下文的插話
+    func takeWaiting(chatID: String) async -> [String]
+    /// 問模型。期間收到新訊息會中止這次請求並回傳 nil，呼叫端要放棄這一輪；
+    /// 被停止按鈕取消時照樣丟出 `CancellationError`。
+    func interruptible(
+        chatID: String, _ request: @escaping @Sendable () async throws -> ModelResponse
+    ) async throws -> ModelResponse?
+}
+
+/// 一輪推論：把一批用戶訊息寫進對話，反覆問模型、跑工具，直到模型給出最終回覆，再收尾。
+///
+/// 一輪是「用戶發一批訊息 → 中間多次請求模型、跑工具 → 回覆用戶」，每一次請求模型叫一步。
+/// 中間的過程只留在對話紀錄裡，只有最後的文字會送給用戶。
+struct TurnRunner: Sendable {
+    let model: any ModelClient
+    let channel: any Channel
+    let conversations: Conversations
+    /// 模型能用的工具，用名稱查
+    let tools: [String: any Tool]
+    let toolSpecs: [ToolSpec]
+    /// 每次推論都重讀，改完 IDENTITY.md 不用重啟
+    let systemPrompt: @Sendable () -> String
+    /// 一輪最多做幾步，防止工具迴圈停不下來
+    let maxSteps: Int
+    let typing: TypingIndicator
+    let logger: Logger
+
+    /// 撞到步數上限時，那顆按鈕送出的字。等同用戶自己打，所以不需要額外的指令。
+    static let continueWord = "繼續"
+
+    /// 喊停時還沒輪到的工具呼叫，用這句當結果
+    static let skippedNote = "（已中止，沒有執行）"
+    /// 中止後寫進上下文的系統備註
+    static let stoppedNote =
+        "[系統備註] 上一輪處理被用戶按停止中止，沒有做完。除非用戶要求，不要接著做；"
+        + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
+
+    init(
+        model: any ModelClient, channel: any Channel, conversations: Conversations, tools: [any Tool],
+        systemPrompt: @escaping @Sendable () -> String, maxSteps: Int, typing: TypingIndicator,
+        logger: Logger,
+    ) {
+        self.model = model
+        self.channel = channel
+        self.conversations = conversations
+        self.tools = Dictionary(tools.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
+        self.toolSpecs = tools.map(\.spec)
+        self.systemPrompt = systemPrompt
+        self.maxSteps = maxSteps
+        self.typing = typing
+        self.logger = logger
+    }
+
+    /// 處理一批用戶訊息，包含出錯和被中止時的收尾。
+    ///
+    /// 呼叫端要把它放在可以取消的 Task 裡跑：停止按鈕取消的就是那個 Task。
+    func run(
+        chatID: String, texts: [String], status: TurnStatus, started: ContinuousClock.Instant,
+        host: some TurnHost,
+    ) async {
+        let typing = self.typing.start(chatID: chatID)
+        defer { typing.cancel() }
+
+        let turnLog = TurnLog(logger: logger, chatID: chatID)
+        var stats = TurnStats()
+        await status.start()
+        turnLog.start()
+        do {
+            try await conversations.startIfNeeded(chatID: chatID, firstText: texts.first ?? "")
+            // 連續的用戶訊息在上下文裡會併成一則（``Conversations/append(_:chatID:usage:)``）
+            for text in texts { try await conversations.append(.user(text), chatID: chatID) }
+            let outcome = try await runSteps(
+                chatID: chatID, log: turnLog, status: status, stats: &stats, host: host)
+            await status.finish(outcome)
+            turnLog.finish(
+                steps: stats.steps, elapsed: ContinuousClock.now - started, newTokens: stats.newTokens)
+        } catch {
+            // 已經寫進資料庫的部分留著，但記憶體裡的上下文可能停在半截的工具呼叫上，
+            // 補成「中斷」才不會讓下一則訊息被 API 拒絕
+            await conversations.repair(chatID: chatID)
+            // 被中止不是出錯。狀態訊息和給用戶的回報都由 Agent 的 stopNow 那側做：
+            // 這個 Task 已經被取消，送訊息出去只會再失敗一次
+            guard !(error is CancellationError || Task.isCancelled) else {
+                await noteStopped(chatID: chatID)
+                turnLog.finish(
+                    steps: stats.steps, elapsed: ContinuousClock.now - started, error: "已被用戶中止")
+                return
+            }
+            await status.finish(.failed(error.readableMessage))
+            turnLog.finish(
+                steps: stats.steps, elapsed: ContinuousClock.now - started,
+                error: error.readableMessage)
+            try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
+        }
+    }
+
+    /// 問模型，模型要用工具就執行再問，直到它給出最終回覆。
+    /// 回傳怎麼收尾的，狀態訊息才能把「做完了」和「步數用完了」分開講。
+    func runSteps(
+        chatID: String, log: TurnLog, status: TurnStatus, stats: inout TurnStats, host: some TurnHost,
+    ) async throws -> TurnStatus.Outcome {
+        for step in 1...max(maxSteps, 1) {
+            // 中止要在這裡自己認出來，不能指望下面那兩個呼叫替我們發現：
+            // 工具把「被取消」當成一次失敗的呼叫回報給模型，不會往上丟；
+            // 模型那側會不會察覺取消，則要看各家實作。
+            try Task.checkCancellation()
+            // 工具執行期間傳來的訊息，在下一次請求之前併進來，不用等這一輪做完。
+            // 放在這裡是因為此刻上下文一定是完整的：上一步的工具結果已經寫回去了，
+            // 不會把用戶的話插在半截的工具呼叫中間（那樣 API 會拒絕）。
+            if step > 1 { try await takeWaiting(chatID: chatID, host: host) }
+            let history = await conversations.history(chatID: chatID)
+            log.request(step: step, historyCount: history.count)
+            // 實測真正久的是等模型回應，所以每步送出請求時就更新
+            await status.record(step: step)
+            let started = ContinuousClock.now
+            let request = ModelRequest(system: systemPrompt(), messages: history, tools: toolSpecs)
+            guard
+                let response = try await host.interruptible(
+                    chatID: chatID, { [model] in try await model.complete(request) })
+            else {
+                // 被新訊息打斷：不回覆，也不收尾。上下文停在用戶訊息或工具結果上，
+                // 形狀是合法的，帶著新訊息的那一輪會從這裡接著問
+                return .interrupted
+            }
+            let calls = response.toolCalls
+            stats.record(response.usage)
+            log.response(step: step, elapsed: ContinuousClock.now - started, usage: response.usage)
+
+            let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !calls.isEmpty || !reply.isEmpty else {
+                // 沒工具可跑也沒話可說。這種內容不留進對話，否則下一輪會送出空訊息被 API 拒絕
+                try await channel.send(
+                    chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
+                return .done
+            }
+            try await conversations.append(
+                Message(role: .assistant, content: response.content), chatID: chatID,
+                usage: response.usage)
+
+            guard !calls.isEmpty else {
+                // 講完話、沒有要用工具，這一輪就結束
+                try await channel.send(chatID: chatID, text: reply)
+                return .done
+            }
+
+            // 每個呼叫都要有對應的結果，API 才會接受下一次請求
+            var results: [ToolResult] = []
+            var endsTurn = false
+            for call in calls {
+                // 喊停之後同一步剩下的工具不能再跑：只有跑指令的工具會理會取消，
+                // 讀寫檔的會照樣做完，等於用戶喊停了檔案還是被改。
+                // 仍然要給一個結果，工具呼叫跟結果成對，上下文才合法。
+                guard !Task.isCancelled else {
+                    results.append(ToolResult(callID: call.id, content: Self.skippedNote, isError: true))
+                    continue
+                }
+                results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
+                if tools[call.name]?.endsTurn == true { endsTurn = true }
+            }
+            try await conversations.append(.toolResults(results), chatID: chatID)
+
+            // 終止型工具（例如 ask）已經把球交還給用戶，繼續追問模型只會讓它自言自語。
+            // 結果補完整才收工，下一則訊息才接得上。
+            if endsTurn { return .done }
+        }
+
+        // 按鈕送出的就是「繼續」兩個字，等同用戶自己打，模型從上下文接著做
+        try await channel.send(
+            chatID: chatID, text: "已達單則訊息的步數上限（\(maxSteps)），先停在這裡。",
+            buttons: [ChoiceButton(Self.continueWord)])
+        return .limited
+    }
+
+    /// 把排隊中的插話併進目前的上下文，不用等這一輪做完
+    func takeWaiting(chatID: String, host: some TurnHost) async throws {
+        let texts = await host.takeWaiting(chatID: chatID)
+        guard !texts.isEmpty else { return }
+        for text in texts { try await conversations.append(.user(text), chatID: chatID) }
+        logger.log(tag: chatID, "把 \(texts.count) 則新訊息併進這一輪")
+    }
+
+    /// 中止後在上下文留一則系統備註，否則模型下一輪會若無其事接著做
+    /// （照 TS 版的 `STOPPED_NOTE`）。
+    ///
+    /// 先修補上下文再寫備註：順序反過來的話，備註會併進半截的工具呼叫裡。
+    func noteStopped(chatID: String) async {
+        await conversations.repair(chatID: chatID)
+        try? await conversations.append(.user(Self.stoppedNote), chatID: chatID)
+    }
+
+    /// 執行一個工具。失敗不中斷整輪：把錯誤訊息回給模型，讓它換個做法。
+    /// preamble 是模型這一步講的話，工具要問用戶時會併在問題前面當前因後果。
+    func runTool(
+        _ call: ToolCall, chatID: String, preamble: String, log: TurnLog
+    ) async -> ToolResult {
+        guard let tool = tools[call.name] else {
+            log.tool(name: call.name, summary: nil)
+            return ToolResult(
+                callID: call.id, content: ToolError.unknownTool(name: call.name).message, isError: true)
+        }
+        log.tool(name: call.name, summary: tool.summary(input: call.input))
+        do {
+            let output = try await tool.run(
+                input: call.input, context: context(chatID: chatID, preamble: preamble))
+            return ToolResult(callID: call.id, content: output.isEmpty ? "（沒有輸出）" : output)
+        } catch {
+            return ToolResult(callID: call.id, content: error.readableMessage, isError: true)
+        }
+    }
+
+    /// 工具跑起來的環境。問用戶的能力從這裡給出去，工具本身不用認識通訊軟體。
+    ///
+    /// preamble（模型這一步講的話）和問題併成一則送：模型習慣把分析寫在文字裡、
+    /// 只把問句放進工具參數，不帶上說明的話用戶只會看到一句沒頭沒尾的問題。
+    /// 兩者本來就是模型同一次回應產生的，畫面上也就是一則，按鈕掛在最後。
+    /// 太長的話通訊軟體自己會拆，按鈕仍然跟在結尾。
+    func context(chatID: String, preamble: String = "") -> ToolContext {
+        let channel = channel
+        return ToolContext(chatID: chatID, logger: logger) { text, options in
+            try await channel.send(
+                chatID: chatID, text: Self.question(text, preamble: preamble),
+                buttons: options.map(ChoiceButton.init))
+        }
+    }
+
+    /// 說明在前、問句在後，中間空一行
+    static func question(_ text: String, preamble: String) -> String {
+        preamble.isEmpty ? text : preamble + "\n\n" + text
+    }
+}
