@@ -24,3 +24,8 @@ judge.config.json
 # 截圖：討論時丟進工作目錄的，不是專案的一部分
 /截圖*.png
 /Screenshot*.png
+
+# Claude Code：預設全部忽略，只追蹤確認過不含機密的檔案
+.claude/*
+!.claude/settings.json
+!.claude/statusline-cache.sh
