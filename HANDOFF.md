@@ -6,7 +6,7 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-07，對應換掉存檔格式的那個 commit。
+更新時間：2026-12-07，對應加上延伸思考的那個 commit。
 
 ## 現在到哪了
 
@@ -24,6 +24,8 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
 - **指令**：`/new`、`/resume`、`/rename`、`/status`，啟動時註冊成 Telegram 的指令選單。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
+- **延伸思考**：預設關閉，provider 的 `settings.thinking` 填 token 預算就開。
+  推理內容存進對話紀錄（`ContentBlock.reasoning`，帶 `provider` 標記），log 記前 80 字。
 - **狀態訊息**：推論期間顯示步驟和經過秒數，掛一顆 [⏹ 停止]，收工時改成完成／上限／出錯。
 - **停止與插話**：停止按鈕中止整輪（推論 + 執行中的指令 + 同一步剩下的工具 + 排隊的訊息）；
   打字一律是插話，會併進下一次請求的上下文。Ctrl+C / SIGTERM 會先殺乾淨再退出。
@@ -49,21 +51,12 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 ### 推理內容（thinking / reasoning）
 
-存檔格式本身已經換成自己寫的 tagged JSON（見下面「不看就會改錯的」），地基好了，
-但推理內容還是存不下：
+已經做好，預設關閉。provider 的 `settings.thinking` 填 token 預算就開啟
+（見 README）。還沒做的只剩「開啟之後實際跑起來的調校」：
 
-- Core 的 `ContentBlock` 沒有對應的 case，`AnthropicModel.contentBlock(from:)` 讀到就丟掉，
-  所以現在開不了 extended thinking。
-- Anthropic 的規則：開啟後 assistant 回的 `thinking` block 帶一段 `signature`，
-  **還在工具迴圈中的那一輪**必須原樣帶回，否則 400。已經結束的輪次可以不帶，
-  所以它的保存期限只有一輪。
-- 討論過的方向：通用的 case 裡放「看得見的推理文字 + `provider` 標記 + 一包不透明的 `state`」，
-  組請求時 `provider` 跟當下服務商不符就整塊濾掉，換 gateway 才不會被簽章卡死。
-  或者另開一張 `message_extras` 表，把服務商專屬的東西隔離在 `messages` 之外。
-  **兩個都還沒定案**，等真的要開 extended thinking 時再決定——tagged 格式兩種都接得上。
-- 請求端還要加 `thinking: {type, budget_tokens}` 參數（`AnthropicRequest` 現在沒有）。
-- 用戶的硬需求：之後會換 gateway / 換模型（OpenAI、Grok、Gemini），
-  通用的部分一定要能跨服務商共用，專屬的東西要標明來源、濾得掉。
+- 沒有實機驗證過。開了之後 `maxTokens` 的壓力會變大（推理也算輸出），
+  撞到 `max_tokens` 本來就是無聲的（見下面「零碎的」）。
+- 推理文字只寫進 log，不顯示在 Telegram。要改成顯示的話先想清楚版面。
 
 ### system prompt 與身分
 
@@ -138,6 +131,13 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
   命中上次寫入的（Anthropic 只往回找 20 個 block）。
 - 一次性請求要設 `ModelRequest.cachePrompt = false`：寫進去的快取永遠不會被讀到，
   卻要付 1.25 倍寫入費。**判斷「是不是一次性」的是呼叫端，轉接器不要從 `tools.isEmpty` 去猜。**
+- **推理（thinking）的有效期只有一輪工具迴圈**：assistant 回了 thinking + tool_use 之後，
+  送工具結果回去的那一次請求必須把 thinking 連 `signature` 原樣帶上，否則 400。
+  輪次結束就沒用了，API 會自己忽略。存進資料庫是為了「工具跑到一半當機、重啟後要續上」——
+  那一刻讀回來的對話正好停在那個形狀，沒存就會每次 `/resume` 都 400。
+- **關閉延伸思考時，歷史裡殘留的 thinking 一定要濾掉**，帶著送出去會被拒絕。
+  換服務商同理：簽章只有原廠認得，所以 `Reasoning` 一定要帶 `provider` 標記
+  （`AnthropicModel.block(_:keepReasoning:)` 兩種情況都擋）。
 
 ### Telegram
 

@@ -42,6 +42,16 @@ struct TurnLog {
         write(line)
     }
 
+    /// 這一步的推理摘要。只記開頭：推理可以很長，log 是用來掃的，不是用來讀的。
+    func reasoning(_ text: String) {
+        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        guard !flat.isEmpty else { return }
+        write("    推理  \(flat.prefix(Self.reasoningWidth))\(flat.count > Self.reasoningWidth ? "…" : "")")
+    }
+
+    /// 推理摘要印幾個字
+    static let reasoningWidth = 80
+
     /// 這一步要跑的工具。summary 由工具自己提供（讀哪個檔、跑哪個指令）。
     func tool(name: String, summary: String?) {
         // 沒有細節就不補寬度，免得留下看不見的尾端空白

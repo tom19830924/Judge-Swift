@@ -20,6 +20,10 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
     public var content: String?
     /// tool_result：這次執行是不是失敗了
     public var isError: Bool?
+    /// thinking：模型的推理文字
+    public var thinking: String?
+    /// thinking：這段推理的簽章。下一次請求要原樣帶回，API 才認。
+    public var signature: String?
     /// 標了就是快取斷點，到這裡為止的內容會被快取
     public var cacheControl: AnthropicCacheControl?
 
@@ -32,6 +36,8 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         toolUseID: String? = nil,
         content: String? = nil,
         isError: Bool? = nil,
+        thinking: String? = nil,
+        signature: String? = nil,
         cacheControl: AnthropicCacheControl? = nil,
     ) {
         self.type = type
@@ -42,6 +48,8 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         self.toolUseID = toolUseID
         self.content = content
         self.isError = isError
+        self.thinking = thinking
+        self.signature = signature
         self.cacheControl = cacheControl
     }
 
@@ -65,6 +73,11 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
             cacheControl: cacheControl)
     }
 
+    /// 推理塊。送回去時 thinking 和 signature 都要跟當初收到的一模一樣。
+    public static func thinking(_ thinking: String, signature: String) -> Self {
+        AnthropicContentBlock(type: "thinking", thinking: thinking, signature: signature)
+    }
+
     enum CodingKeys: String, CodingKey {
         case type
         case text
@@ -74,6 +87,8 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         case toolUseID = "tool_use_id"
         case content
         case isError = "is_error"
+        case thinking
+        case signature
         case cacheControl = "cache_control"
     }
 }
@@ -132,6 +147,23 @@ public struct AnthropicMessage: Codable, Sendable, Hashable {
     }
 }
 
+/// 延伸思考的設定。送出去就是開啟，整個欄位不送就是關閉。
+public struct AnthropicThinking: Encodable, Sendable, Hashable {
+    public var type: String
+    /// 給推理用的 token 預算。API 要求至少 1024，而且必須小於 max_tokens。
+    public var budgetTokens: Int
+
+    public init(budgetTokens: Int) {
+        self.type = "enabled"
+        self.budgetTokens = budgetTokens
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case budgetTokens = "budget_tokens"
+    }
+}
+
 public struct AnthropicRequest: Encodable, Sendable {
     public var model: String
     public var maxTokens: Int
@@ -140,16 +172,19 @@ public struct AnthropicRequest: Encodable, Sendable {
     public var messages: [AnthropicMessage]
     /// 沒有工具時整個欄位不送：有些相容閘道不接受空陣列
     public var tools: [AnthropicTool]?
+    /// 關閉時是 nil，整個欄位不送
+    public var thinking: AnthropicThinking?
 
     public init(
         model: String, maxTokens: Int, system: [AnthropicContentBlock], messages: [AnthropicMessage],
-        tools: [AnthropicTool]? = nil,
+        tools: [AnthropicTool]? = nil, thinking: AnthropicThinking? = nil,
     ) {
         self.model = model
         self.maxTokens = maxTokens
         self.system = system
         self.messages = messages
         self.tools = tools
+        self.thinking = thinking
     }
 
     enum CodingKeys: String, CodingKey {
@@ -158,6 +193,7 @@ public struct AnthropicRequest: Encodable, Sendable {
         case system
         case messages
         case tools
+        case thinking
     }
 }
 

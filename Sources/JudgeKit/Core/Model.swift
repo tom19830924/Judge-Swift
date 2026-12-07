@@ -11,6 +11,7 @@ public enum ContentBlock: Sendable, Hashable {
     case text(String)
     case toolCall(ToolCall)
     case toolResult(ToolResult)
+    case reasoning(Reasoning)
 }
 
 extension ContentBlock: Codable {
@@ -19,6 +20,7 @@ extension ContentBlock: Codable {
         case text
         case toolCall = "tool_call"
         case toolResult = "tool_result"
+        case reasoning
     }
 
     enum CodingKeys: String, CodingKey {
@@ -30,6 +32,8 @@ extension ContentBlock: Codable {
         case callID = "call_id"
         case content
         case isError = "is_error"
+        case provider
+        case state
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -48,6 +52,11 @@ extension ContentBlock: Codable {
             try container.encode(result.callID, forKey: .callID)
             try container.encode(result.content, forKey: .content)
             try container.encode(result.isError, forKey: .isError)
+        case .reasoning(let reasoning):
+            try container.encode(Kind.reasoning, forKey: .type)
+            try container.encode(reasoning.provider, forKey: .provider)
+            try container.encode(reasoning.text, forKey: .text)
+            try container.encode(reasoning.state, forKey: .state)
         }
     }
 
@@ -69,7 +78,35 @@ extension ContentBlock: Codable {
                     callID: try container.decode(String.self, forKey: .callID),
                     content: try container.decode(String.self, forKey: .content),
                     isError: try container.decodeIfPresent(Bool.self, forKey: .isError) ?? false))
+        case .reasoning:
+            self = .reasoning(
+                Reasoning(
+                    provider: try container.decode(String.self, forKey: .provider),
+                    text: try container.decodeIfPresent(String.self, forKey: .text) ?? "",
+                    state: try container.decodeIfPresent([String: JSONValue].self, forKey: .state) ?? [:]))
         }
+    }
+}
+
+/// 模型在正式回答前產生的一段推理。各家叫法不同（Anthropic 叫 thinking、
+/// OpenAI 叫 reasoning），共通點是：有一段看得見的文字，外加一包只有那家認得的狀態。
+///
+/// 為什麼要留著它：還在工具迴圈中的那一輪，推理必須原樣送回去，否則 API 會拒絕整個請求
+/// （Anthropic 的 signature 驗的就是那段文字，改一個字都不行）。
+/// 輪次結束之後就沒有用了，服務商會自己忽略。
+public struct Reasoning: Sendable, Hashable, Codable {
+    /// 哪一家產的。換服務商或換 gateway 之後，對不上的就整塊濾掉——
+    /// 把 Anthropic 的簽章送給別家只會換來一個 400。
+    public var provider: String
+    /// 看得見的推理文字
+    public var text: String
+    /// 那家要求原樣帶回的不透明資料（Anthropic 是 signature）。我們不解讀內容。
+    public var state: [String: JSONValue]
+
+    public init(provider: String, text: String, state: [String: JSONValue] = [:]) {
+        self.provider = provider
+        self.text = text
+        self.state = state
     }
 }
 

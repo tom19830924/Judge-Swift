@@ -104,6 +104,43 @@ struct AnthropicClientTests {
         #expect(request.maxTokens == 42)
         // 沒工具時整個欄位不送：有些相容閘道不接受空陣列
         #expect(request.tools == nil)
+        // 沒開延伸思考時也一樣不送
+        #expect(request.thinking == nil)
+    }
+
+    @Test("延伸思考的參數和推理塊編碼成 API 的欄位名稱")
+    func encodesThinkingWireFormat() async throws {
+        let transport = FakeTransport(json: successBody)
+        let request = AnthropicRequest(
+            model: "m", maxTokens: 16_000, system: [.text("S")],
+            messages: [
+                AnthropicMessage(role: .assistant, content: [.thinking("先想一下", signature: "SIG")])
+            ],
+            thinking: AnthropicThinking(budgetTokens: 2048),
+        )
+        _ = try await makeClient(transport).send(request)
+        let body = try await transport.requestBody(0)
+
+        #expect(body["thinking"]?["type"] == "enabled")
+        #expect(body["thinking"]?["budget_tokens"] == 2048)
+
+        let block = body["messages"]?.arrayValue?[0]["content"]?.arrayValue?[0]
+        #expect(block?["type"] == "thinking")
+        #expect(block?["thinking"] == "先想一下")
+        #expect(block?["signature"] == "SIG")
+        // 用不到的欄位不要出現在線路上
+        #expect(block?["text"] == nil)
+    }
+
+    @Test("回應裡的 thinking 欄位解得出來")
+    func decodesThinkingBlock() async throws {
+        let body = """
+            {"content":[{"type":"thinking","thinking":"想","signature":"SIG"}],"stop_reason":"end_turn"}
+            """
+        let response = try await makeClient(FakeTransport(json: body)).send(
+            AnthropicRequest(model: "m", maxTokens: 1, system: [], messages: []))
+        #expect(response.content[0].thinking == "想")
+        #expect(response.content[0].signature == "SIG")
     }
 
     @Test("工具的 block 和定義編碼成 API 的欄位名稱")

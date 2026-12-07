@@ -82,10 +82,25 @@ struct MessageTests {
 
     @Test("認不得的 type 會解不開，不會默默當成別的東西")
     func rejectsUnknownType() {
-        let json = #"[{"type":"thinking","text":"…"}]"#
+        let json = #"[{"type":"image","source":"…"}]"#
         #expect(throws: (any Error).self) {
             try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8))
         }
+    }
+
+    @Test("推理塊存得下服務商的不透明狀態")
+    func roundTripsReasoning() throws {
+        let block = ContentBlock.reasoning(
+            Reasoning(provider: "anthropic", text: "先想一下", state: ["signature": .string("SIG")]))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let json = String(decoding: try encoder.encode([block]), as: UTF8.self)
+        #expect(
+            json == """
+                [{"provider":"anthropic","state":{"signature":"SIG"},\
+                "text":"先想一下","type":"reasoning"}]
+                """)
+        #expect(try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8)) == [block])
     }
 
     @Test("用文字建的回應，空字串不會變成空的文字塊")

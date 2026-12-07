@@ -133,6 +133,9 @@ struct TurnRunner: Sendable {
             let calls = response.toolCalls
             stats.record(response.usage)
             log.response(step: step, elapsed: ContinuousClock.now - started, usage: response.usage)
+            for block in response.content {
+                if case .reasoning(let reasoning) = block { log.reasoning(reasoning.text) }
+            }
 
             let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !calls.isEmpty || !reply.isEmpty else {

@@ -67,6 +67,19 @@ struct TurnLogTests {
                 "[42]     工具  nope",
             ])
     }
+
+    @Test("推理只記開頭，換行壓成一行")
+    func logsReasoning() {
+        let box = LineBox()
+        let log = TurnLog(logger: box.logger, chatID: "42")
+        log.reasoning("第一行\n第二行")
+        log.reasoning(String(repeating: "想", count: 100))
+        // 空的推理不佔一行
+        log.reasoning("")
+        #expect(box.lines.count == 2)
+        #expect(box.lines[0] == "[42]     推理  第一行 第二行")
+        #expect(box.lines[1] == "[42]     推理  \(String(repeating: "想", count: 80))…")
+    }
 }
 
 @Suite("一輪推論的統計")
