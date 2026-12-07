@@ -34,7 +34,7 @@ HTTPKit          只依賴 Foundry
   ↑
 AnthropicKit / TelegramKit    外部服務的 SDK，各自獨立
   ↑
-JudgeKit         Core / Adapters / Runtime / Tools
+JudgeKit         Core / Adapters / Runtime / Tools / Commands
   ↑
 JudgeCLI         進入點
 ```
@@ -58,6 +58,9 @@ JudgeCLI         進入點
 3. `Registry` 加一行
 
 加一個工具：在 `JudgeKit/Tools/` 實作 `Tool` 協定，再加進 `DefaultTools`。
+
+加一個指令：在 `JudgeKit/Commands/` 實作 `ChatCommand` 協定，再加進 `CommandRouter.standard`。
+指令名只能用 ASCII 英數和底線（Telegram 的規則）。
 
 ## 程式風格
 

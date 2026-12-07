@@ -47,9 +47,6 @@ public actor Agent {
     /// 沒有新動作時，隔這麼久更新一次經過的時間，證明還活著
     public static let statusTick = Duration.seconds(60)
 
-    /// /resume 一次列幾段。手機上一列一顆按鈕，太多會刷掉整個畫面。
-    public static let resumeListSize = 10
-
     /// 撞到步數上限時，那顆按鈕送出的字。等同用戶自己打，所以不需要額外的指令。
     public static let continueWord = "繼續"
 
@@ -449,167 +446,14 @@ public actor Agent {
 
     // MARK: - 指令
 
-    /// 這個代理人支援的指令，啟動時註冊成通訊軟體的指令選單。
-    ///
-    /// 這是唯一的事實來源：``runCommand(_:chatID:)`` 的分支要跟這份清單一致，
-    /// 有測試會檢查。加指令時兩邊一起改。
-    ///
-    /// 沒有「停止」：中止是狀態訊息上的按鈕（``ControlAction/stop``），不是要打出來的指令。
-    public static let commands: [Command] = [
-        Command(name: "new", description: "開新的對話"),
-        Command(name: "resume", description: "恢復之前的對話"),
-        Command(name: "rename", description: "幫目前的對話取名稱，不帶名稱就由模型取"),
-        Command(name: "status", description: "看目前的模型和對話"),
-    ]
+    /// 這個代理人支援的指令，啟動時註冊成通訊軟體的指令選單
+    public static let commands: [Command] = CommandRouter.standard.menu
 
-    /// 執行一句指令。名稱大小寫敏感：`/New` 不是 `/new`，照樣回「不認識的指令」。
     func runCommand(_ command: CommandInvocation, chatID: String) async {
-        let argument = command.argument
-        switch command.name {
-        case "new":
-            await conversations.close(chatID: chatID)
-            try? await channel.send(chatID: chatID, text: "✨ 已開新的對話。之前的對話都還在，打 /resume 可以切回去。")
-        case "resume":
-            await resume(chatID: chatID, argument: argument)
-        case "rename":
-            await rename(chatID: chatID, argument: argument)
-        case "status":
-            await showStatus(chatID: chatID)
-        default:
-            try? await channel.send(chatID: chatID, text: "不認識的指令：/\(command.name)")
-        }
-    }
-
-    func showStatus(chatID: String) async {
-        var lines = ["模型：\(model.model)"]
-        if let session = await conversations.current(chatID: chatID) {
-            lines.append("目前這段：\(session.label)")
-            if let tokens = session.info.lastInputTokens {
-                lines.append("上次送出：約 \(tokens) token")
-            }
-        } else {
-            lines.append("目前這段：還沒開始（下一則訊息會開新的一段）")
-        }
-        try? await channel.send(chatID: chatID, text: lines.joined(separator: "\n"))
-    }
-
-    /// 沒帶參數就列出最近的對話讓用戶選，帶編號就直接切過去
-    func resume(chatID: String, argument: String) async {
-        let recent: [SessionInfo]
-        do {
-            recent = try await conversations.recent(chatID: chatID, limit: Self.resumeListSize)
-        } catch {
-            try? await channel.send(chatID: chatID, text: "讀不到舊的對話：\(error.readableMessage)")
-            return
-        }
-        guard !recent.isEmpty else {
-            try? await channel.send(chatID: chatID, text: "還沒有可以恢復的對話。")
-            return
-        }
-        guard !argument.isEmpty else {
-            await showResumeList(chatID: chatID, recent: recent)
-            return
-        }
-        // 編號對應的是「現在」這份清單，跟 /resume 列出來的順序一樣
-        guard let number = Int(argument), recent.indices.contains(number - 1) else {
-            try? await channel.send(chatID: chatID, text: "沒有編號 \(argument) 的對話。打 /resume 看清單。")
-            return
-        }
-        await switchTo(recent[number - 1], chatID: chatID)
-    }
-
-    /// 按鈕顯示完整標籤，按下去送出的是 `/resume 編號`：callback_data 只有 64 bytes，塞不下標題
-    func showResumeList(chatID: String, recent: [SessionInfo]) async {
-        let currentID = await conversations.current(chatID: chatID)?.info.id
-        let buttons = recent.enumerated().map { index, info in
-            ChoiceButton(
-                label: "\(info.id == currentID ? "▶ " : "")\(info.title)・\(Self.timeText(info.updatedAt))",
-                payload: "/resume \(index + 1)")
-        }
-        // 這段文字刻意寫長：桌面版 Telegram 會把按鈕壓縮成訊息文字的寬度，
-        // 文字比最長的按鈕短時，按鈕就會被從中間省略。順便把 ▶ 的意思講清楚。
-        try? await channel.send(
-            chatID: chatID,
-            text: "選擇要恢復的對話。▶ 是目前這段，按下其他選項就會切換過去，舊的內容都還在。",
-            buttons: buttons)
-    }
-
-    func switchTo(_ info: SessionInfo, chatID: String) async {
-        guard await conversations.current(chatID: chatID)?.info.id != info.id else {
-            try? await channel.send(chatID: chatID, text: "已經在這段了：\(info.title)")
-            return
-        }
-        do {
-            let session = try await conversations.switchTo(info, chatID: chatID)
-            try? await channel.send(chatID: chatID, text: "已切換到：\(session.label)")
-        } catch {
-            try? await channel.send(chatID: chatID, text: "讀不到這段對話：\(error.readableMessage)")
-        }
-    }
-
-    /// 幫目前這段對話改名。帶名稱就直接用，不帶就請模型取。
-    ///
-    /// 請模型那次是獨立於對話之外的一次性請求，問答都不寫進對話紀錄，
-    /// 所以之後的每一輪推論看不到它（理由見 ``SessionTitle/request(for:)``）。
-    func rename(chatID: String, argument: String) async {
-        guard let session = await conversations.current(chatID: chatID), !session.history.isEmpty else {
-            try? await channel.send(chatID: chatID, text: "目前沒有對話內容，無法命名。")
-            return
-        }
-
-        var title = SessionTitle.from(argument)
-        if argument.isEmpty {
-            let typing = self.typing.start(chatID: chatID)
-            defer { typing.cancel() }
-            do {
-                let response = try await model.complete(SessionTitle.request(for: session.history))
-                title = SessionTitle.cleaned(response.text)
-            } catch {
-                try? await channel.send(chatID: chatID, text: "取名失敗：\(error.readableMessage)")
-                return
-            }
-            guard !title.isEmpty else {
-                try? await channel.send(chatID: chatID, text: "模型沒有給出名稱，再試一次，或打 /rename 名稱 自己指定。")
-                return
-            }
-        }
-
-        do {
-            try await conversations.rename(chatID: chatID, title: title)
-        } catch {
-            try? await channel.send(chatID: chatID, text: "改名失敗：\(error.readableMessage)")
-            return
-        }
-        try? await channel.send(chatID: chatID, text: "已命名為：\(title)")
-    }
-
-    /// 清單上的時間：今天顯示時刻，其他交給系統講「多久以前」。
-    ///
-    /// 挑對話時要的是「多久以前」而不是確切日期，寫短也是為了按鈕：
-    /// 標籤太長時 Telegram 會從中間省略，先被吃掉的正好是標題。
-    /// 單位由 ``RelativeDateTimeFormatter`` 自己換（6 天內講天、再來講週、月、年），
-    /// 所以這裡不需要自己分級。
-    ///
-    /// 語系寫死繁中，跟其他訊息一致：這支程式的輸出本來就都是中文，
-    /// 不該因為跑在哪台機器上就變成英文。
-    ///
-    /// `now` 和 `calendar` 有預設值，正式呼叫不用傳；測試傳固定值才跑得穩。
-    static func timeText(
-        _ date: Date, now: Date = Date(), calendar: Calendar = .current
-    ) -> String {
-        guard !calendar.isDate(date, inSameDayAs: now) else {
-            // 用 24 小時制：中文語系的 .hour() 會帶出「上午 / 下午」，白白佔掉按鈕三個字
-            return date.formatted(
-                .verbatim(
-                    "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
-                    timeZone: calendar.timeZone, calendar: calendar))
-        }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh-Hant-TW")
-        formatter.calendar = calendar
-        // 兩邊都對齊到當天零點，講的才是「差幾個日曆日」。直接丟原始時間的話，
-        // 昨晚 23:50 在今天下午看會變成「14小時前」，剛過午夜看更會變成「40分鐘前」。
-        return formatter.localizedString(
-            for: calendar.startOfDay(for: date), relativeTo: calendar.startOfDay(for: now))
+        await CommandRouter.standard.run(
+            command,
+            context: CommandContext(
+                chatID: chatID, conversations: conversations, channel: channel, model: model,
+                typing: typing))
     }
 }
