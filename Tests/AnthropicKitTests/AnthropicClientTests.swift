@@ -108,7 +108,7 @@ struct AnthropicClientTests {
         #expect(request.thinking == nil)
     }
 
-    @Test("延伸思考的參數和推理塊編碼成 API 的欄位名稱")
+    @Test("推理的參數、effort 和推理塊編碼成 API 的欄位名稱")
     func encodesThinkingWireFormat() async throws {
         let transport = FakeTransport(json: successBody)
         let request = AnthropicRequest(
@@ -116,13 +116,17 @@ struct AnthropicClientTests {
             messages: [
                 AnthropicMessage(role: .assistant, content: [.thinking("先想一下", signature: "SIG")])
             ],
-            thinking: AnthropicThinking(budgetTokens: 2048),
+            thinking: .adaptive(display: "summarized"),
+            outputConfig: AnthropicOutputConfig(effort: .xhigh),
         )
         _ = try await makeClient(transport).send(request)
         let body = try await transport.requestBody(0)
 
-        #expect(body["thinking"]?["type"] == "enabled")
-        #expect(body["thinking"]?["budget_tokens"] == 2048)
+        #expect(body["thinking"]?["type"] == "adaptive")
+        #expect(body["thinking"]?["display"] == "summarized")
+        // 舊寫法在新模型上會 400，不能出現
+        #expect(body["thinking"]?["budget_tokens"] == nil)
+        #expect(body["output_config"]?["effort"] == "xhigh")
 
         let block = body["messages"]?.arrayValue?[0]["content"]?.arrayValue?[0]
         #expect(block?["type"] == "thinking")
@@ -130,6 +134,16 @@ struct AnthropicClientTests {
         #expect(block?["signature"] == "SIG")
         // 用不到的欄位不要出現在線路上
         #expect(block?["text"] == nil)
+    }
+
+    @Test("關掉推理只送 type，沒有 display")
+    func encodesDisabledThinking() async throws {
+        let transport = FakeTransport(json: successBody)
+        _ = try await makeClient(transport).send(
+            AnthropicRequest(model: "m", maxTokens: 1, system: [], messages: [], thinking: .disabled))
+        let body = try await transport.requestBody(0)
+        #expect(body["thinking"] == ["type": "disabled"])
+        #expect(body["output_config"] == nil)
     }
 
     @Test("回應裡的 thinking 欄位解得出來")

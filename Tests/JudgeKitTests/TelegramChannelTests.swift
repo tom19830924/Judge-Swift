@@ -468,6 +468,32 @@ struct TelegramChannelProviderTests {
                 stored: ["allowedUserIds": "42"], secrets: [:], owner: "Telegram")
         }
     }
+
+    @Test("白名單寫成逗號字串、單一數字、陣列都認")
+    func readsAllowListForms() throws {
+        let forms: [JSONValue] = ["42, 43", [42, 43], ["42", "43"]]
+        for form in forms {
+            let options = try (["allowedUserIds": form] as Settings)
+                .decode(TelegramSettings.self, owner: "Telegram")
+            #expect(options.allowedUserIds == ["42", "43"])
+        }
+        let single = try (["allowedUserIds": 42] as Settings)
+            .decode(TelegramSettings.self, owner: "Telegram")
+        #expect(single.allowedUserIds == ["42"])
+    }
+
+    @Test("白名單型別不對時講出欄位名稱")
+    func rejectsWrongAllowListType() {
+        do {
+            _ = try (["allowedUserIds": true] as Settings)
+                .decode(TelegramSettings.self, owner: "Telegram")
+            Issue.record("應該要丟錯")
+        } catch let error as InvalidSetting {
+            #expect(error.key == "allowedUserIds")
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
+        }
+    }
 }
 
 /// 等某個條件成立，超時就失敗

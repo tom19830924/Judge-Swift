@@ -32,8 +32,6 @@ extension ContentBlock: Codable {
         case callID = "call_id"
         case content
         case isError = "is_error"
-        case provider
-        case state
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -53,10 +51,10 @@ extension ContentBlock: Codable {
             try container.encode(result.content, forKey: .content)
             try container.encode(result.isError, forKey: .isError)
         case .reasoning(let reasoning):
+            // 只寫通用的部分。extra 是服務商專屬的，存在 block_extras 表，讀回時再掛上
             try container.encode(Kind.reasoning, forKey: .type)
-            try container.encode(reasoning.provider, forKey: .provider)
+            try container.encode(reasoning.id, forKey: .id)
             try container.encode(reasoning.text, forKey: .text)
-            try container.encode(reasoning.state, forKey: .state)
         }
     }
 
@@ -81,32 +79,61 @@ extension ContentBlock: Codable {
         case .reasoning:
             self = .reasoning(
                 Reasoning(
-                    provider: try container.decode(String.self, forKey: .provider),
-                    text: try container.decodeIfPresent(String.self, forKey: .text) ?? "",
-                    state: try container.decodeIfPresent([String: JSONValue].self, forKey: .state) ?? [:]))
+                    id: try container.decode(String.self, forKey: .id),
+                    text: try container.decodeIfPresent(String.self, forKey: .text) ?? ""))
         }
     }
 }
 
 /// 模型在正式回答前產生的一段推理。各家叫法不同（Anthropic 叫 thinking、
-/// OpenAI 叫 reasoning），共通點是：有一段看得見的文字，外加一包只有那家認得的狀態。
+/// OpenAI 叫 reasoning），共通點是：有一段看得懂的文字，外加只有那家認得的資料。
 ///
-/// 為什麼要留著它：還在工具迴圈中的那一輪，推理必須原樣送回去，否則 API 會拒絕整個請求
-/// （Anthropic 的 signature 驗的就是那段文字，改一個字都不行）。
-/// 輪次結束之後就沒有用了，服務商會自己忽略。
-public struct Reasoning: Sendable, Hashable, Codable {
-    /// 哪一家產的。換服務商或換 gateway 之後，對不上的就整塊濾掉——
-    /// 把 Anthropic 的簽章送給別家只會換來一個 400。
-    public var provider: String
-    /// 看得見的推理文字
+/// 拆成兩半存：`id` 和 `text` 是通用的，換服務商也讀得懂（log、介面用得上），
+/// 並記住推理在訊息裡的位置；`extra` 是專屬資料，只在同一個服務商、同一個模型時才送回去。
+/// 推理文字是空的也要留著這一塊（新模型預設不顯示推理），專屬資料靠它才知道插回哪裡。
+///
+/// 為什麼要送回去：API 是無狀態的，送回去模型才讀得到自己之前怎麼想的。
+/// 不送不會出錯（實測過），送了就要原樣，改了專屬資料會被拒絕。
+public struct Reasoning: Sendable, Hashable {
+    /// 我們自己給的 id，``BlockExtra`` 靠它對回來。不是服務商給的 id。
+    public var id: String
+    /// 看得懂的推理文字（摘要）。可能是空的
     public var text: String
-    /// 那家要求原樣帶回的不透明資料（Anthropic 是 signature）。我們不解讀內容。
-    public var state: [String: JSONValue]
+    /// 產生它的服務商才看得懂的資料。從別處讀回來、或那家沒給時是 nil
+    public var extra: BlockExtra?
 
-    public init(provider: String, text: String, state: [String: JSONValue] = [:]) {
-        self.provider = provider
+    public init(id: String = Reasoning.makeID(), text: String, extra: BlockExtra? = nil) {
+        self.id = id
         self.text = text
-        self.state = state
+        self.extra = extra
+    }
+
+    public static func makeID() -> String {
+        "rsn_" + UUID().uuidString.lowercased()
+    }
+}
+
+/// 某一塊內容上、只有產生它的服務商才看得懂的資料，例如 Anthropic 的 signature、
+/// OpenAI 的加密推理。不進通用的訊息內容，另外存在 block_extras 表。
+public struct BlockExtra: Sendable, Hashable {
+    /// config 的 provider id（mixroute、anthropic）。看閘道不看廠商：
+    /// 簽章綁帳號，同樣是 Anthropic 的模型，換了帳號就不認。
+    public var provider: String
+    /// 產生它的模型。推理資料通常只有同一個模型讀得懂
+    public var model: String
+    /// 原樣保存、原樣送回，我們不解讀內容
+    public var data: [String: JSONValue]
+
+    public init(provider: String, model: String, data: [String: JSONValue]) {
+        self.provider = provider
+        self.model = model
+        self.data = data
+    }
+
+    /// 現在接的服務商和模型能不能用這份資料。兩個都要一樣：
+    /// 換了其中一個，最保險的做法是只送通用部分。
+    public func usable(provider: String, model: String) -> Bool {
+        self.provider == provider && self.model == model
     }
 }
 

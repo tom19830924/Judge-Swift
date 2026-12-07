@@ -7,18 +7,25 @@ import Foundry
 public struct AnthropicModel: ModelClient {
     public var model: String { client.model }
     let client: AnthropicClient
+    /// config 的 provider id（anthropic、mixroute）。專屬資料（簽章）標這個，
+    /// 讀回來時也比對這個：簽章綁帳號，同樣是 /messages 格式、換了閘道就不認。
+    let provider: String
     /// 是否標記 prompt caching 斷點
     let promptCache: Bool
-    /// 延伸思考的 token 預算，nil 表示關閉
-    let thinkingBudget: Int?
+    /// true 開推理、false 關推理、nil 不送（交給模型預設）
+    let thinking: Bool?
+    /// nil 不送，交給模型預設
+    let effort: AnthropicEffort?
 
-    /// 推理塊上標的來源。換服務商之後，歷史裡對不上的推理就整塊濾掉。
-    static let providerTag = "anthropic"
-
-    public init(client: AnthropicClient, promptCache: Bool = true, thinkingBudget: Int? = nil) {
+    public init(
+        client: AnthropicClient, provider: String, promptCache: Bool = true, thinking: Bool? = nil,
+        effort: AnthropicEffort? = nil,
+    ) {
         self.client = client
+        self.provider = provider
         self.promptCache = promptCache
-        self.thinkingBudget = thinkingBudget
+        self.thinking = thinking
+        self.effort = effort
     }
 
     public func complete(_ request: ModelRequest) async throws -> ModelResponse {
@@ -26,13 +33,14 @@ public struct AnthropicModel: ModelClient {
         let cache = promptCache && request.cachePrompt
         let wire = client.makeRequest(
             system: Self.systemBlocks(request.system, promptCache: cache),
-            messages: Self.messages(
-                request.messages, promptCache: cache, keepReasoning: thinkingBudget != nil),
+            messages: messages(request.messages, promptCache: cache),
             tools: request.tools.map(Self.tool),
-            thinking: thinkingBudget.map(AnthropicThinking.init(budgetTokens:)),
+            // 開的時候要摘要：log 才看得到推理在想什麼。顯示方式不影響計費
+            thinking: thinking.map { $0 ? .adaptive(display: "summarized") : .disabled },
+            outputConfig: effort.map { AnthropicOutputConfig(effort: $0) },
         )
         do {
-            return Self.response(from: try await client.send(wire))
+            return response(from: try await client.send(wire))
         } catch AnthropicError.contextTooLong(let detail) {
             // 翻成跟服務商無關的錯誤，上層才不用認識 Anthropic
             throw ModelError.contextTooLong(detail: detail)
@@ -51,17 +59,18 @@ public struct AnthropicModel: ModelClient {
     /// 倒數第二則是上一次請求的結尾，確保這次一定命中上次寫入的快取
     /// （Anthropic 只往回找 20 個 block，一次很多來回時可能找不到）。
     ///
-    /// `keepReasoning` 為 false 時會濾掉所有推理塊：延伸思考關掉時，
-    /// 歷史裡殘留的推理帶著送出去會被 API 拒絕。
-    static func messages(
-        _ messages: [Message], promptCache: Bool, keepReasoning: Bool
-    ) -> [AnthropicMessage] {
+    /// 推理塊不管推理開不開都原樣送回：關掉推理時帶著舊推理，API 一樣接受（實測過），
+    /// 而模型讀得到自己之前怎麼想的。
+    func messages(_ messages: [Message], promptCache: Bool) -> [AnthropicMessage] {
         let userIndexes = messages.indices.filter { messages[$0].role == .user }
         let marked = Set(promptCache ? userIndexes.suffix(2) : [])
-        return messages.enumerated().map { index, message in
-            var content = message.content.compactMap { block($0, keepReasoning: keepReasoning) }
+        return messages.enumerated().compactMap { index, message in
+            var content = message.content.compactMap(block)
+            // 推理塊送不出去時可能整則變空（例如別家產的、只有推理的訊息）。
+            // 空 content 會被 API 拒絕，整則不送；前後同角色的訊息 API 會自己合併
+            guard !content.isEmpty else { return nil }
             // 標在最後一塊：斷點的意思是「到這裡為止」，標前面的話後面的塊就不在快取裡
-            if marked.contains(index), !content.isEmpty {
+            if marked.contains(index) {
                 content[content.count - 1].cacheControl = .ephemeral
             }
             return AnthropicMessage(role: message.role == .user ? .user : .assistant, content: content)
@@ -69,7 +78,7 @@ public struct AnthropicModel: ModelClient {
     }
 
     /// 翻成線路格式。回 nil 表示這塊不送出去。
-    static func block(_ block: ContentBlock, keepReasoning: Bool) -> AnthropicContentBlock? {
+    func block(_ block: ContentBlock) -> AnthropicContentBlock? {
         switch block {
         case .text(let text):
             return .text(text)
@@ -78,25 +87,26 @@ public struct AnthropicModel: ModelClient {
         case .toolResult(let result):
             return .toolResult(toolUseID: result.callID, content: result.content, isError: result.isError)
         case .reasoning(let reasoning):
-            // 別家產的推理帶不回來（簽章只有原廠認得），關掉延伸思考時連自己的也不能帶
-            guard keepReasoning, reasoning.provider == providerTag,
-                let signature = reasoning.state[signatureKey]?.stringValue
+            // 推理只有在同一個閘道、同一個模型產的才送：簽章綁帳號也綁模型。
+            // 送不了就只剩通用部分，而推理的通用部分（摘要文字）不該當成對話內容送出去
+            guard let extra = reasoning.extra, extra.usable(provider: provider, model: model),
+                let signature = extra.data[Self.signatureKey]?.stringValue
             else { return nil }
             return .thinking(reasoning.text, signature: signature)
         }
     }
 
-    static func response(from response: AnthropicResponse) -> ModelResponse {
+    func response(from response: AnthropicResponse) -> ModelResponse {
         ModelResponse(
             content: response.content.compactMap(contentBlock),
-            stopReason: stopReason(from: response.stopReason),
+            stopReason: Self.stopReason(from: response.stopReason),
             rawStopReason: response.stopReason,
-            usage: usage(from: response.usage),
+            usage: Self.usage(from: response.usage),
         )
     }
 
     /// 回應只會有 text、tool_use 和 thinking；欄位不齊或不認得的型別直接略過，不要讓整則回應壞掉
-    static func contentBlock(from wire: AnthropicContentBlock) -> ContentBlock? {
+    func contentBlock(from wire: AnthropicContentBlock) -> ContentBlock? {
         switch wire.type {
         case "text":
             guard let text = wire.text, !text.isEmpty else { return nil }
@@ -107,16 +117,18 @@ public struct AnthropicModel: ModelClient {
         case "thinking":
             // 沒有簽章就送不回去，留著只是佔位子
             guard let signature = wire.signature else { return nil }
+            // 標的是設定裡的模型名稱，不是回應的 model 欄位：讀回來時比對的也是設定
             return .reasoning(
                 Reasoning(
-                    provider: providerTag, text: wire.thinking ?? "",
-                    state: [signatureKey: .string(signature)]))
+                    text: wire.thinking ?? "",
+                    extra: BlockExtra(
+                        provider: provider, model: model, data: [Self.signatureKey: .string(signature)])))
         default:
             return nil
         }
     }
 
-    /// 簽章在 ``Reasoning/state`` 裡的 key
+    /// 簽章在 ``BlockExtra/data`` 裡的 key
     static let signatureKey = "signature"
 
     static func stopReason(from raw: String?) -> StopReason {
@@ -154,8 +166,10 @@ public enum AnthropicProviders {
                 hint: "在 console.anthropic.com 取得"),
             SettingField(key: "baseURL", label: "API 網址", defaultValue: "https://api.anthropic.com"),
             SettingField(key: "model", label: "模型", defaultValue: "claude-sonnet-4-5"),
-        ],
-        create: { try makeModel($0, apiKeyName: "ANTHROPIC_API_KEY") },
+        ] + optionalFields,
+        create: {
+            try makeModel($0, provider: "anthropic", apiKeyName: "ANTHROPIC_API_KEY", owner: "Anthropic")
+        },
     )
 
     public static let mixroute = ProviderDefinition(
@@ -165,43 +179,55 @@ public enum AnthropicProviders {
             SettingField(key: "MIXROUTE_API_KEY", label: "mixroute API key", secret: true),
             SettingField(key: "baseURL", label: "API 網址", defaultValue: "https://api.mixroute.ai"),
             SettingField(key: "model", label: "模型", defaultValue: "claude-opus-5"),
-        ],
-        create: { try makeModel($0, apiKeyName: "MIXROUTE_API_KEY") },
+        ] + optionalFields,
+        create: { try makeModel($0, provider: "mixroute", apiKeyName: "MIXROUTE_API_KEY", owner: "mixroute") },
     )
 
     public static let all: [ProviderDefinition] = [anthropic, mixroute]
 
-    static func makeModel(_ settings: Settings, apiKeyName: String) throws -> AnthropicModel {
+    /// 兩家共用的選填設定，對應 ``AnthropicSettings`` 的選填欄位
+    static let optionalFields = [
+        SettingField(key: "thinking", label: "推理開關", required: false),
+        SettingField(key: "effort", label: "推理力度", required: false),
+        SettingField(key: "promptCache", label: "prompt caching", required: false),
+    ]
+
+    static func makeModel(
+        _ settings: Settings, provider: String, apiKeyName: String, owner: String
+    ) throws -> AnthropicModel {
+        let options = try settings.decode(AnthropicSettings.self, owner: owner)
         let client = AnthropicClient(
-            baseURL: try settings.require("baseURL"),
+            baseURL: options.baseURL,
             apiKey: try settings.require(apiKeyName),
-            model: try settings.require("model"),
+            model: options.model,
         )
-        // promptCache 預設開，設 "off" 可以關掉（例如閘道的快取出問題時）
         return AnthropicModel(
-            client: client, promptCache: settings["promptCache"] != "off",
-            thinkingBudget: try thinkingBudget(settings["thinking"], maxTokens: client.maxTokens),
+            client: client,
+            provider: provider,
+            promptCache: options.promptCache ?? true,
+            thinking: options.thinking,
+            effort: try options.effort.map { try effort($0, owner: owner) },
         )
     }
 
-    /// 解析 `thinking` 設定：沒寫或寫 "off" 就是關閉，其餘要是合法的 token 預算。
-    ///
-    /// 值不合理時直接報錯，不要默默關掉讓用戶以為開了。上下限是 API 的硬規定：
-    /// 至少 1024，而且要小於 max_tokens（推理也算輸出，兩者共用同一個額度）。
-    static func thinkingBudget(_ raw: String?, maxTokens: Int) throws -> Int? {
-        guard let raw, !raw.isEmpty, raw != "off" else { return nil }
-        guard let budget = Int(raw) else {
-            throw RuntimeError.message("設定 thinking 要是 token 預算的數字或 off，現在是「\(raw)」")
+    /// effort 先解成字串再對照，打錯時才能列出可以填什麼
+    static func effort(_ raw: String, owner: String) throws -> AnthropicEffort {
+        guard let effort = AnthropicEffort(rawValue: raw) else {
+            let allowed = AnthropicEffort.allCases.map(\.rawValue).joined(separator: "、")
+            throw InvalidSetting(owner: owner, key: "effort", reason: "只能填 \(allowed)，現在是「\(raw)」")
         }
-        guard budget >= minimumThinkingBudget else {
-            throw RuntimeError.message("設定 thinking 至少要 \(minimumThinkingBudget)，現在是 \(budget)")
-        }
-        guard budget < maxTokens else {
-            throw RuntimeError.message("設定 thinking 要小於 maxTokens（\(maxTokens)），現在是 \(budget)")
-        }
-        return budget
+        return effort
     }
+}
 
-    /// API 規定的推理預算下限
-    static let minimumThinkingBudget = 1024
+/// Anthropic 相容服務商在 config.json 的 settings。API key 不在這裡，從 .env 拿。
+struct AnthropicSettings: Decodable {
+    var baseURL: String
+    var model: String
+    /// true 開推理、false 關推理；不寫就不送，交給模型預設（Opus 5 之後預設是開的）
+    var thinking: Bool?
+    /// low / medium / high / xhigh / max；不寫就不送，交給模型預設
+    var effort: String?
+    /// 不寫是開。閘道的快取出問題時可以設 false 關掉斷點標記
+    var promptCache: Bool?
 }

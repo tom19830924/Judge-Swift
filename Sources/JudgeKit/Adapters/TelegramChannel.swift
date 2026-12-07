@@ -287,19 +287,41 @@ public enum TelegramChannelProvider {
                 hint: "傳訊息給 @userinfobot 可以查到自己的 ID。只有這些帳號的私訊會被處理"),
         ],
         create: { settings, logger in
-            let allowed = Set(
-                try settings.require("allowedUserIds")
-                    .split(separator: ",")
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { !$0.isEmpty })
-            guard !allowed.isEmpty else {
+            let options = try settings.decode(TelegramSettings.self, owner: "Telegram")
+            guard !options.allowedUserIds.isEmpty else {
                 throw MissingSettings(owner: "Telegram", labels: ["至少一個允許的 user ID"])
             }
             return TelegramChannel(
                 client: TelegramClient(token: try settings.require("TELEGRAM_BOT_TOKEN")),
-                allowedUserIDs: allowed,
+                allowedUserIDs: options.allowedUserIds,
                 logger: logger,
             )
         },
     )
+}
+
+/// Telegram 在 config.json 的 settings。bot token 不在這裡，從 .env 拿。
+struct TelegramSettings: Decodable {
+    /// 寫成陣列 `[1, 2]`、單一數字或逗號分隔的字串 `"1,2"` 都可以
+    var allowedUserIds: Set<String>
+
+    enum CodingKeys: String, CodingKey {
+        case allowedUserIds
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let ids: [String]
+        if let text = try? container.decode(String.self, forKey: .allowedUserIds) {
+            ids = text.split(separator: ",").map(String.init)
+        } else if let number = try? container.decode(Int.self, forKey: .allowedUserIds) {
+            ids = [String(number)]
+        } else if let numbers = try? container.decode([Int].self, forKey: .allowedUserIds) {
+            ids = numbers.map(String.init)
+        } else {
+            ids = try container.decode([String].self, forKey: .allowedUserIds)
+        }
+        allowedUserIds = Set(
+            ids.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+    }
 }

@@ -10,15 +10,29 @@ import Testing
 @Suite("Anthropic 轉接器")
 struct AnthropicModelTests {
     func makeModel(
-        _ transport: FakeTransport, promptCache: Bool = true, thinkingBudget: Int? = nil
+        _ transport: FakeTransport, promptCache: Bool = true, thinking: Bool? = nil,
+        effort: AnthropicEffort? = nil,
     ) -> AnthropicModel {
         AnthropicModel(
             client: AnthropicClient(
                 baseURL: "https://x", apiKey: "K", model: "claude-test",
                 transport: transport, retry: .none),
+            provider: "mixroute",
             promptCache: promptCache,
-            thinkingBudget: thinkingBudget,
+            thinking: thinking,
+            effort: effort,
         )
+    }
+
+    /// 只測翻譯、不送請求時用這個
+    var adapter: AnthropicModel { makeModel(FakeTransport(json: successBody)) }
+
+    /// 這個轉接器自己產的簽章：同閘道、同模型
+    func ownReasoning(_ text: String = "先想一下", signature: String = "SIG") -> Reasoning {
+        Reasoning(
+            id: "rsn_1", text: text,
+            extra: BlockExtra(
+                provider: "mixroute", model: "claude-test", data: ["signature": .string(signature)]))
     }
 
     let successBody = """
@@ -62,7 +76,7 @@ struct AnthropicModelTests {
     @Test("快取斷點標在 system 和最後兩則用戶訊息")
     func marksCacheBreakpoints() {
         let messages: [Message] = [.user("一"), .assistant("A"), .user("二"), .assistant("B"), .user("三")]
-        let wire = AnthropicModel.messages(messages, promptCache: true, keepReasoning: false)
+        let wire = adapter.messages(messages, promptCache: true)
         let marked = wire.map { $0.content[0].cacheControl != nil }
         #expect(marked == [false, false, true, false, true])
         #expect(AnthropicModel.systemBlocks("S", promptCache: true)[0].cacheControl != nil)
@@ -76,14 +90,14 @@ struct AnthropicModelTests {
                 .toolResult(ToolResult(callID: "a", content: "1")),
                 .toolResult(ToolResult(callID: "b", content: "2")),
             ])
-        let wire = AnthropicModel.messages([message], promptCache: true, keepReasoning: false)
+        let wire = adapter.messages([message], promptCache: true)
         #expect(wire[0].content.map { $0.cacheControl != nil } == [false, true])
     }
 
     @Test("關掉快取時不會有任何斷點")
     func noCacheMarkers() {
-        let wire = AnthropicModel.messages(
-            [.user("一"), .user("二")], promptCache: false, keepReasoning: false)
+        let wire = adapter.messages(
+            [.user("一"), .user("二")], promptCache: false)
         #expect(wire.allSatisfy { $0.content[0].cacheControl == nil })
         #expect(AnthropicModel.systemBlocks("S", promptCache: false)[0].cacheControl == nil)
     }
@@ -100,8 +114,8 @@ struct AnthropicModelTests {
 
     @Test("角色會對應過去")
     func mapsRoles() {
-        let wire = AnthropicModel.messages(
-            [.user("一"), .assistant("二")], promptCache: false, keepReasoning: false)
+        let wire = adapter.messages(
+            [.user("一"), .assistant("二")], promptCache: false)
         #expect(wire.map(\.role) == [.user, .assistant])
     }
 
@@ -119,18 +133,16 @@ struct AnthropicModelTests {
     @Test("工具呼叫和結果翻成 API 的 block 格式")
     func translatesToolBlocks() throws {
         let call = try #require(
-            AnthropicModel.block(
-                .toolCall(ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"])),
-                keepReasoning: false))
+            adapter.block(
+                .toolCall(ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"]))))
         #expect(call.type == "tool_use")
         #expect(call.id == "c1")
         #expect(call.name == "read_file")
         #expect(call.input?["path"]?.stringValue == "a.txt")
 
         let result = try #require(
-            AnthropicModel.block(
-                .toolResult(ToolResult(callID: "c1", content: "壞了", isError: true)),
-                keepReasoning: false))
+            adapter.block(
+                .toolResult(ToolResult(callID: "c1", content: "壞了", isError: true))))
         #expect(result.type == "tool_result")
         #expect(result.toolUseID == "c1")
         #expect(result.content == "壞了")
@@ -154,10 +166,10 @@ struct AnthropicModelTests {
 
     @Test("欄位不齊或不認得的 block 會略過，不讓整則回應壞掉")
     func skipsBadBlocks() {
-        #expect(AnthropicModel.contentBlock(from: .text("")) == nil)
+        #expect(adapter.contentBlock(from: .text("")) == nil)
         #expect(
-            AnthropicModel.contentBlock(from: AnthropicContentBlock(type: "tool_use", id: "c1")) == nil)
-        #expect(AnthropicModel.contentBlock(from: AnthropicContentBlock(type: "thinking")) == nil)
+            adapter.contentBlock(from: AnthropicContentBlock(type: "tool_use", id: "c1")) == nil)
+        #expect(adapter.contentBlock(from: AnthropicContentBlock(type: "thinking")) == nil)
     }
 
     @Test("工具定義會送進請求，沒工具時整個欄位不送")
@@ -181,77 +193,121 @@ struct AnthropicModelTests {
         #expect(try await bare.requestBody(0)["tools"] == nil)
     }
 
-    // MARK: - 延伸思考
+    // MARK: - 推理
 
-    @Test("沒設預算時不送 thinking 欄位")
+    @Test("沒設定時 thinking 和 output_config 都不送，交給模型預設")
     func omitsThinkingByDefault() async throws {
         let transport = FakeTransport(json: successBody)
         _ = try await makeModel(transport).complete(ModelRequest(system: "S", messages: [.user("嗨")]))
-        #expect(try await transport.requestBody(0)["thinking"] == nil)
+        let body = try await transport.requestBody(0)
+        #expect(body["thinking"] == nil)
+        #expect(body["output_config"] == nil)
     }
 
-    @Test("設了預算就送 thinking 參數")
-    func sendsThinkingBudget() async throws {
+    @Test("thinking 開著送 adaptive 加摘要，effort 放在 output_config")
+    func sendsAdaptiveThinking() async throws {
         let transport = FakeTransport(json: successBody)
-        _ = try await makeModel(transport, thinkingBudget: 2048).complete(
+        _ = try await makeModel(transport, thinking: true, effort: .high).complete(
             ModelRequest(system: "S", messages: [.user("嗨")]))
-        let thinking = try await transport.requestBody(0)["thinking"]
-        #expect(thinking?["type"]?.stringValue == "enabled")
-        #expect(thinking?["budget_tokens"]?.intValue == 2048)
+        let body = try await transport.requestBody(0)
+        #expect(body["thinking"] == ["type": "adaptive", "display": "summarized"])
+        #expect(body["output_config"] == ["effort": "high"])
     }
 
-    @Test("回應裡的 thinking 翻成 Reasoning，簽章收在 state 裡")
+    @Test("thinking 關掉要明確送 disabled：新模型不送也會推理")
+    func sendsDisabledThinking() async throws {
+        let transport = FakeTransport(json: successBody)
+        _ = try await makeModel(transport, thinking: false).complete(
+            ModelRequest(system: "S", messages: [.user("嗨")]))
+        #expect(try await transport.requestBody(0)["thinking"] == ["type": "disabled"])
+    }
+
+    @Test("回應裡的 thinking 翻成 Reasoning，簽章放在專屬資料，標上閘道和設定的模型")
     func parsesThinking() async throws {
         let body = """
             {"content":[{"type":"thinking","thinking":"先想一下","signature":"SIG"},
-            {"type":"text","text":"答案"}],"stop_reason":"end_turn"}
+            {"type":"text","text":"答案"}],"stop_reason":"end_turn","model":"claude-test-20261201"}
             """
-        let model = makeModel(FakeTransport(json: body), thinkingBudget: 2048)
+        let model = makeModel(FakeTransport(json: body), thinking: true)
         let response = try await model.complete(ModelRequest(system: "S", messages: [.user("嗨")]))
         #expect(response.text == "答案")
         guard case .reasoning(let reasoning) = response.content.first else {
             Issue.record("第一塊應該是推理")
             return
         }
-        #expect(reasoning.provider == "anthropic")
         #expect(reasoning.text == "先想一下")
-        #expect(reasoning.state["signature"]?.stringValue == "SIG")
+        #expect(reasoning.id.hasPrefix("rsn_"))
+        // 模型標設定裡的名稱，不是回應的 model 欄位：讀回來比對的也是設定
+        #expect(
+            reasoning.extra
+                == BlockExtra(provider: "mixroute", model: "claude-test", data: ["signature": "SIG"]))
+    }
+
+    @Test("推理文字是空的也要收：新模型預設不顯示推理，但簽章還是要送回去")
+    func keepsEmptyThinking() throws {
+        let wire = AnthropicContentBlock(type: "thinking", thinking: "", signature: "SIG")
+        guard case .reasoning(let reasoning) = try #require(adapter.contentBlock(from: wire)) else {
+            Issue.record("應該是推理")
+            return
+        }
+        #expect(reasoning.text == "")
+        #expect(reasoning.extra?.data["signature"] == "SIG")
     }
 
     @Test("沒有簽章的 thinking 不收：送不回去，留著只是佔位子")
     func skipsUnsignedThinking() {
         let wire = AnthropicContentBlock(type: "thinking", thinking: "想想")
-        #expect(AnthropicModel.contentBlock(from: wire) == nil)
+        #expect(adapter.contentBlock(from: wire) == nil)
     }
 
-    @Test("開著延伸思考時，推理連簽章一起送回去")
-    func sendsReasoningBack() throws {
-        let reasoning = Reasoning(
-            provider: "anthropic", text: "先想一下", state: ["signature": .string("SIG")])
-        let wire = try #require(AnthropicModel.block(.reasoning(reasoning), keepReasoning: true))
+    @Test("推理連簽章一起送回去，不管推理開不開")
+    func sendsReasoningBack() async throws {
+        let wire = try #require(adapter.block(.reasoning(ownReasoning())))
         #expect(wire.type == "thinking")
         #expect(wire.thinking == "先想一下")
         #expect(wire.signature == "SIG")
+
+        // 關掉推理時，歷史裡的舊推理照樣送：API 接受，模型也讀得到
+        let transport = FakeTransport(json: successBody)
+        let history = [
+            Message.user("嗨"), Message(role: .assistant, content: [.reasoning(ownReasoning()), .text("好")]),
+            .user("再一次"),
+        ]
+        _ = try await makeModel(transport, thinking: false).complete(
+            ModelRequest(system: "S", messages: history))
+        let sent = try await transport.requestBody(0)
+        #expect(sent["messages"]?.arrayValue?[1]["content"]?.arrayValue?[0]["type"] == "thinking")
     }
 
-    @Test("關掉延伸思考時，歷史裡殘留的推理要濾掉")
-    func dropsReasoningWhenDisabled() {
-        let reasoning = Reasoning(
-            provider: "anthropic", text: "先想一下", state: ["signature": .string("SIG")])
-        #expect(AnthropicModel.block(.reasoning(reasoning), keepReasoning: false) == nil)
+    @Test("換了閘道或模型，推理就不送；沒有專屬資料的也不送")
+    func dropsReasoningFromOtherSources() {
+        let otherGateway = Reasoning(
+            text: "想",
+            extra: BlockExtra(provider: "anthropic", model: "claude-test", data: ["signature": "S"]))
+        let otherModel = Reasoning(
+            text: "想",
+            extra: BlockExtra(provider: "mixroute", model: "claude-other", data: ["signature": "S"]))
+        let genericOnly = Reasoning(text: "想")
+        for reasoning in [otherGateway, otherModel, genericOnly] {
+            #expect(adapter.block(.reasoning(reasoning)) == nil)
+        }
     }
 
-    @Test("別家產的推理不送回去：簽章只有原廠認得")
-    func dropsOtherProvidersReasoning() {
-        let reasoning = Reasoning(provider: "openai", text: "想", state: ["id": .string("r1")])
-        #expect(AnthropicModel.block(.reasoning(reasoning), keepReasoning: true) == nil)
+    @Test("只有推理的訊息，推理送不出去時整則不送，不要留下空 content")
+    func dropsMessagesLeftEmpty() {
+        let wire = adapter.messages(
+            [
+                .user("嗨"), Message(role: .assistant, content: [.reasoning(Reasoning(text: "想"))]),
+                .user("再一次"),
+            ],
+            promptCache: false)
+        #expect(wire.map(\.role) == [.user, .user])
     }
 
     @Test("濾掉推理之後，快取斷點改標在剩下的最後一塊")
     func marksCacheAfterDroppingReasoning() {
-        let reasoning = Reasoning(provider: "openai", text: "想", state: [:])
-        let message = Message(role: .user, content: [.text("嗨"), .reasoning(reasoning)])
-        let wire = AnthropicModel.messages([message], promptCache: true, keepReasoning: true)
+        let message = Message(role: .user, content: [.text("嗨"), .reasoning(Reasoning(text: "想"))])
+        let wire = adapter.messages([message], promptCache: true)
         #expect(wire[0].content.count == 1)
         #expect(wire[0].content[0].cacheControl != nil)
     }
@@ -259,6 +315,27 @@ struct AnthropicModelTests {
 
 @Suite("Anthropic 服務商定義")
 struct AnthropicProvidersTests {
+    func makeModel(_ stored: Settings) throws -> AnthropicModel {
+        let provider = AnthropicProviders.mixroute
+        let settings = try provider.fields.resolve(
+            stored: stored, secrets: ["MIXROUTE_API_KEY": "K"], owner: "mixroute")
+        return try AnthropicProviders.makeModel(
+            settings, provider: "mixroute", apiKeyName: "MIXROUTE_API_KEY", owner: "mixroute")
+    }
+
+    @Test("推理標的來源就是定義的 id：兩邊寫的字串要一致，不然讀回來永遠對不上")
+    func tagsWithDefinitionID() throws {
+        for (definition, keyName) in [
+            (AnthropicProviders.anthropic, "ANTHROPIC_API_KEY"),
+            (AnthropicProviders.mixroute, "MIXROUTE_API_KEY"),
+        ] {
+            let settings = try definition.fields.resolve(
+                stored: ["model": "m"], secrets: [keyName: "K"], owner: definition.displayName)
+            let model = try #require(try definition.create(settings) as? AnthropicModel)
+            #expect(model.provider == definition.id)
+        }
+    }
+
     @Test("兩個定義都建得出模型")
     func createsModels() throws {
         for (provider, keyName) in [
@@ -276,45 +353,66 @@ struct AnthropicProvidersTests {
         let provider = AnthropicProviders.mixroute
         let settings = try provider.fields.resolve(
             stored: [:], secrets: ["MIXROUTE_API_KEY": "K"], owner: "mixroute")
-        #expect(settings["baseURL"]?.contains("mixroute") == true)
-        #expect(settings["model"]?.isEmpty == false)
+        #expect(settings["baseURL"]?.stringValue?.contains("mixroute") == true)
+        #expect(settings["model"]?.stringValue?.isEmpty == false)
     }
 
-    @Test("promptCache 設 off 就不標快取斷點")
-    func canDisablePromptCache() throws {
-        let model = try AnthropicProviders.makeModel(
-            ["baseURL": "https://x", "model": "m", "K": "k", "promptCache": "off"], apiKeyName: "K")
+    @Test("選填的設定沒寫時都不送，promptCache 預設開")
+    func optionalDefaults() throws {
+        let model = try makeModel([:])
+        #expect(model.thinking == nil)
+        #expect(model.effort == nil)
+        #expect(model.promptCache)
+    }
+
+    @Test("thinking、effort、promptCache 從設定檔讀得進來")
+    func readsOptionalSettings() throws {
+        let model = try makeModel(["thinking": true, "effort": "xhigh", "promptCache": false])
+        #expect(model.thinking == true)
+        #expect(model.effort == .xhigh)
         #expect(!model.promptCache)
+        #expect(try makeModel(["thinking": false]).thinking == false)
     }
 
-    @Test("沒設 thinking 或設 off 都是關閉")
-    func thinkingDefaultsOff() throws {
-        #expect(try AnthropicProviders.thinkingBudget(nil, maxTokens: 16_000) == nil)
-        #expect(try AnthropicProviders.thinkingBudget("", maxTokens: 16_000) == nil)
-        #expect(try AnthropicProviders.thinkingBudget("off", maxTokens: 16_000) == nil)
-    }
-
-    @Test("thinking 設成數字就是 token 預算")
-    func readsThinkingBudget() throws {
-        #expect(try AnthropicProviders.thinkingBudget("4096", maxTokens: 16_000) == 4096)
-        let model = try AnthropicProviders.makeModel(
-            ["baseURL": "https://x", "model": "m", "K": "k", "thinking": "4096"], apiKeyName: "K")
-        #expect(model.thinkingBudget == 4096)
-    }
-
-    @Test("thinking 的值不合理時直接報錯，不要默默關掉")
-    func rejectsBadThinkingBudget() {
-        // 不是數字
-        #expect(throws: (any Error).self) {
-            try AnthropicProviders.thinkingBudget("yes", maxTokens: 16_000)
+    @Test("型別不對直接報錯，講出是哪個欄位")
+    func rejectsWrongTypes() {
+        do {
+            _ = try makeModel(["thinking": "on"])
+            Issue.record("應該要丟錯")
+        } catch let error as InvalidSetting {
+            #expect(error.key == "thinking")
+            #expect(error.message.contains("true 或 false"))
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
         }
-        // 低於 API 規定的下限
-        #expect(throws: (any Error).self) {
-            try AnthropicProviders.thinkingBudget("512", maxTokens: 16_000)
+    }
+
+    @Test("effort 打錯字時列出可以填的值")
+    func rejectsUnknownEffort() {
+        do {
+            _ = try makeModel(["effort": "hgih"])
+            Issue.record("應該要丟錯")
+        } catch let error as InvalidSetting {
+            #expect(error.key == "effort")
+            #expect(error.message.contains("xhigh"))
+            #expect(error.message.contains("hgih"))
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
         }
-        // 推理也算輸出，預算要小於 maxTokens
-        #expect(throws: (any Error).self) {
-            try AnthropicProviders.thinkingBudget("16000", maxTokens: 16_000)
+    }
+
+    @Test("設定檔有不認得的 key 就報錯，不要默默丟掉")
+    func rejectsUnknownKeys() {
+        do {
+            _ = try makeModel(["thinkng": true])
+            Issue.record("應該要丟錯")
+        } catch let error as UnknownSettings {
+            #expect(error.keys == ["thinkng"])
+            #expect(error.known.contains("thinking"))
+            // 機密不列出來：它本來就不該寫在 config.json
+            #expect(!error.known.contains("MIXROUTE_API_KEY"))
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
         }
     }
 }

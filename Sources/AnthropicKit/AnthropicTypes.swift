@@ -147,20 +147,36 @@ public struct AnthropicMessage: Codable, Sendable, Hashable {
     }
 }
 
-/// 延伸思考的設定。送出去就是開啟，整個欄位不送就是關閉。
+/// 推理的設定。整個欄位不送時由模型決定：Opus 5 之後的模型預設就會推理。
+///
+/// 舊寫法 `{type: "enabled", budget_tokens: N}` 在新模型上會回 400，所以不提供。
+/// 推理多寡改用 ``AnthropicOutputConfig/effort`` 控制。
 public struct AnthropicThinking: Encodable, Sendable, Hashable {
     public var type: String
-    /// 給推理用的 token 預算。API 要求至少 1024，而且必須小於 max_tokens。
-    public var budgetTokens: Int
+    /// 推理文字怎麼回傳：`summarized` 是看得懂的摘要，`omitted` 是空字串（新模型的預設）。
+    /// 只影響看不看得到，推理照樣進行、照樣計費。
+    public var display: String?
 
-    public init(budgetTokens: Int) {
-        self.type = "enabled"
-        self.budgetTokens = budgetTokens
+    /// 模型自己決定要不要推理、推理多少
+    public static func adaptive(display: String? = "summarized") -> Self {
+        AnthropicThinking(type: "adaptive", display: display)
     }
 
-    enum CodingKeys: String, CodingKey {
-        case type
-        case budgetTokens = "budget_tokens"
+    /// 關掉推理。有些模型不給關（例如 Opus 5.5），有些只在 effort 為 high 以下才給關，送了會 400。
+    public static let disabled = AnthropicThinking(type: "disabled", display: nil)
+}
+
+/// 要模型多用力。不只影響推理深度，也影響工具呼叫的次數和回答的長度。
+public enum AnthropicEffort: String, Codable, Sendable, Hashable, CaseIterable {
+    case low, medium, high, xhigh, max
+}
+
+/// 請求的 `output_config` 欄位
+public struct AnthropicOutputConfig: Encodable, Sendable, Hashable {
+    public var effort: AnthropicEffort?
+
+    public init(effort: AnthropicEffort? = nil) {
+        self.effort = effort
     }
 }
 
@@ -172,12 +188,15 @@ public struct AnthropicRequest: Encodable, Sendable {
     public var messages: [AnthropicMessage]
     /// 沒有工具時整個欄位不送：有些相容閘道不接受空陣列
     public var tools: [AnthropicTool]?
-    /// 關閉時是 nil，整個欄位不送
+    /// 沒設定時是 nil，整個欄位不送，由模型用預設值
     public var thinking: AnthropicThinking?
+    /// 沒設定時是 nil，整個欄位不送
+    public var outputConfig: AnthropicOutputConfig?
 
     public init(
         model: String, maxTokens: Int, system: [AnthropicContentBlock], messages: [AnthropicMessage],
         tools: [AnthropicTool]? = nil, thinking: AnthropicThinking? = nil,
+        outputConfig: AnthropicOutputConfig? = nil,
     ) {
         self.model = model
         self.maxTokens = maxTokens
@@ -185,6 +204,7 @@ public struct AnthropicRequest: Encodable, Sendable {
         self.messages = messages
         self.tools = tools
         self.thinking = thinking
+        self.outputConfig = outputConfig
     }
 
     enum CodingKeys: String, CodingKey {
@@ -194,6 +214,7 @@ public struct AnthropicRequest: Encodable, Sendable {
         case messages
         case tools
         case thinking
+        case outputConfig = "output_config"
     }
 }
 

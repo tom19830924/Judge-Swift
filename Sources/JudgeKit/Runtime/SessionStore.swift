@@ -63,6 +63,17 @@ public actor SessionStore {
           created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, id);
+
+        -- 服務商專屬的資料（例如推理的簽章），通用的 messages.content 不放這些。
+        -- 換閘道或模型之後通用部分照用，這裡對不上的就不送，由轉接器決定。
+        CREATE TABLE IF NOT EXISTS block_extras (
+          block_id TEXT PRIMARY KEY,
+          message_id INTEGER NOT NULL REFERENCES messages (id),
+          provider TEXT NOT NULL,
+          model TEXT NOT NULL,
+          data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS block_extras_by_message ON block_extras (message_id);
         """
 
     public init(
@@ -117,20 +128,36 @@ public actor SessionStore {
     ) async throws {
         let timestamp = Self.text(now())
         let content = try Self.encode(message.content)
-        try await database.transaction([
+        // 專屬資料跟訊息同一筆交易寫入。message_id 用子查詢取剛寫入的那則：
+        // last_insert_rowid() 在寫第二筆專屬資料時就變成那一筆的 rowid 了
+        let extras = try Self.extras(in: message).map { blockID, extra in
             (
-                "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                [.text(sessionID), .text(message.role.rawValue), .text(content), .text(timestamp)]
-            ),
-            (
-                """
-                UPDATE sessions SET message_count = message_count + 1, updated_at = ?,
-                  model = COALESCE(?, model), last_input_tokens = COALESCE(?, last_input_tokens)
-                WHERE id = ?
+                sql: """
+                INSERT INTO block_extras (block_id, message_id, provider, model, data)
+                VALUES (?, (SELECT MAX(id) FROM messages WHERE session_id = ?), ?, ?, ?)
                 """,
-                [.text(timestamp), .text(model), .int(inputTokens), .text(sessionID)]
-            ),
-        ])
+                parameters: [
+                    SQLValue.text(blockID), .text(sessionID), .text(extra.provider), .text(extra.model),
+                    .text(try Self.encode(extra.data)),
+                ]
+            )
+        }
+        try await database.transaction(
+            [
+                (
+                    "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                    [.text(sessionID), .text(message.role.rawValue), .text(content), .text(timestamp)]
+                )
+            ] + extras + [
+                (
+                    """
+                    UPDATE sessions SET message_count = message_count + 1, updated_at = ?,
+                      model = COALESCE(?, model), last_input_tokens = COALESCE(?, last_input_tokens)
+                    WHERE id = ?
+                    """,
+                    [.text(timestamp), .text(model), .int(inputTokens), .text(sessionID)]
+                )
+            ])
     }
 
     /// 找一段對話。只找得到這個聊天室自己的，別的聊天室的 ID 查不到。
@@ -159,14 +186,15 @@ public actor SessionStore {
             "UPDATE sessions SET title = ? WHERE id = ?", [.text(title), .text(sessionID)])
     }
 
-    /// 讀回一段對話的所有訊息，並修復成 API 接受的形狀
+    /// 讀回一段對話的所有訊息，掛回專屬資料，並修復成 API 接受的形狀
     public func messages(of sessionID: String) async throws -> [Message] {
         let rows = try await database.query(
             "SELECT id, role, content FROM messages WHERE session_id = ? ORDER BY id", [.text(sessionID)])
+        let extras = try await extras(of: sessionID)
         var messages: [Message] = []
         for row in rows {
             if let message = Self.message(row) {
-                messages.append(message)
+                messages.append(Self.attaching(extras, to: message))
                 continue
             }
             // 解不開通常代表格式換過或資料壞了。少掉的若是工具呼叫，
@@ -176,6 +204,32 @@ public actor SessionStore {
                 tag: "store", "對話 \(sessionID) 的第 \(row.int("id") ?? -1) 則訊息解不開，略過")
         }
         return Self.repaired(messages)
+    }
+
+    /// 這段對話所有的專屬資料，用 block id 對照。
+    /// 解不開的只記 log 不中斷：少了專屬資料只是那塊推理送不回去，對話照樣成立。
+    func extras(of sessionID: String) async throws -> [String: BlockExtra] {
+        let rows = try await database.query(
+            """
+            SELECT e.block_id, e.provider, e.model, e.data FROM block_extras e
+            JOIN messages m ON m.id = e.message_id WHERE m.session_id = ?
+            """,
+            [.text(sessionID)])
+        var extras: [String: BlockExtra] = [:]
+        for row in rows {
+            guard let blockID = row.string("block_id") else { continue }
+            guard
+                let provider = row.string("provider"), let model = row.string("model"),
+                let data = row.string("data").flatMap({
+                    try? JSONDecoder().decode([String: JSONValue].self, from: Data($0.utf8))
+                })
+            else {
+                logger.log(tag: "store", "對話 \(sessionID) 的專屬資料 \(blockID) 解不開，略過")
+                continue
+            }
+            extras[blockID] = BlockExtra(provider: provider, model: model, data: data)
+        }
+        return extras
     }
 
     // MARK: - 轉換
@@ -202,6 +256,32 @@ public actor SessionStore {
     static func encode(_ content: [ContentBlock]) throws -> String {
         let data = try JSONEncoder().encode(content)
         return String(decoding: data, as: UTF8.self)
+    }
+
+    static func encode(_ data: [String: JSONValue]) throws -> String {
+        String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+    }
+
+    /// 訊息裡要另外存的專屬資料，用 block id 標明是哪一塊的
+    static func extras(in message: Message) -> [(blockID: String, extra: BlockExtra)] {
+        message.content.compactMap { block in
+            guard case .reasoning(let reasoning) = block, let extra = reasoning.extra else { return nil }
+            return (reasoning.id, extra)
+        }
+    }
+
+    /// 把專屬資料掛回對應的區塊。找不到的就維持只有通用部分。
+    static func attaching(_ extras: [String: BlockExtra], to message: Message) -> Message {
+        guard !extras.isEmpty else { return message }
+        var message = message
+        message.content = message.content.map { block in
+            guard case .reasoning(var reasoning) = block, let extra = extras[reasoning.id] else {
+                return block
+            }
+            reasoning.extra = extra
+            return .reasoning(reasoning)
+        }
+        return message
     }
 
     static func info(_ row: Row) -> SessionInfo? {

@@ -88,19 +88,26 @@ struct MessageTests {
         }
     }
 
-    @Test("推理塊存得下服務商的不透明狀態")
+    @Test("推理塊只存通用的部分，專屬資料不進 JSON")
     func roundTripsReasoning() throws {
-        let block = ContentBlock.reasoning(
-            Reasoning(provider: "anthropic", text: "先想一下", state: ["signature": .string("SIG")]))
+        let extra = BlockExtra(provider: "mixroute", model: "m", data: ["signature": "SIG"])
+        let block = ContentBlock.reasoning(Reasoning(id: "rsn_1", text: "先想一下", extra: extra))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = String(decoding: try encoder.encode([block]), as: UTF8.self)
+        #expect(json == #"[{"id":"rsn_1","text":"先想一下","type":"reasoning"}]"#)
+        // 讀回來只剩通用部分，專屬資料由 SessionStore 另外掛回去
         #expect(
-            json == """
-                [{"provider":"anthropic","state":{"signature":"SIG"},\
-                "text":"先想一下","type":"reasoning"}]
-                """)
-        #expect(try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8)) == [block])
+            try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8))
+                == [.reasoning(Reasoning(id: "rsn_1", text: "先想一下"))])
+    }
+
+    @Test("專屬資料要服務商和模型都對得上才能用")
+    func extraUsableOnlyForSameSource() {
+        let extra = BlockExtra(provider: "mixroute", model: "claude-opus-5", data: [:])
+        #expect(extra.usable(provider: "mixroute", model: "claude-opus-5"))
+        #expect(!extra.usable(provider: "anthropic", model: "claude-opus-5"))
+        #expect(!extra.usable(provider: "mixroute", model: "claude-opus-5-5"))
     }
 
     @Test("用文字建的回應，空字串不會變成空的文字塊")

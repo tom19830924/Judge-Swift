@@ -8,8 +8,7 @@ public struct AnthropicClient: Sendable {
     public let model: String
     public let baseURL: String
     let apiKey: String
-    /// 單次回應的上限。開延伸思考時推理也算在裡面，所以呼叫端要看得到。
-    public let maxTokens: Int
+    let maxTokens: Int
     let client: JSONClient
     /// 推論可能很久，逾時放寬
     let timeout: TimeInterval
@@ -57,11 +56,11 @@ public struct AnthropicClient: Sendable {
     /// 用這個用戶端的 model 和 maxTokens 組一個請求，省得每次都填
     public func makeRequest(
         system: [AnthropicContentBlock], messages: [AnthropicMessage], tools: [AnthropicTool] = [],
-        thinking: AnthropicThinking? = nil,
+        thinking: AnthropicThinking? = nil, outputConfig: AnthropicOutputConfig? = nil,
     ) -> AnthropicRequest {
         AnthropicRequest(
             model: model, maxTokens: maxTokens, system: system, messages: messages,
-            tools: tools.isEmpty ? nil : tools, thinking: thinking,
+            tools: tools.isEmpty ? nil : tools, thinking: thinking, outputConfig: outputConfig,
         )
     }
 

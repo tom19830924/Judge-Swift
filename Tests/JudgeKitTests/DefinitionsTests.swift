@@ -57,5 +57,52 @@ struct SettingFieldTests {
     func requiresSetting() throws {
         #expect(try ["a": "1"].require("a") == "1")
         #expect(throws: MissingSettings.self) { _ = try Settings().require("a") }
+        // 不是字串也算取不到
+        #expect(throws: MissingSettings.self) { _ = try ["a": 1].require("a") }
+    }
+
+    @Test("選填欄位沒寫不算缺，寫了就照原本的 JSON 型別帶過去")
+    func optionalFields() throws {
+        let fields = self.fields + [SettingField(key: "thinking", label: "推理", required: false)]
+        let bare = try fields.resolve(stored: ["model": "m"], secrets: ["API_KEY": "K"], owner: "測試")
+        #expect(bare["thinking"] == nil)
+        let set = try fields.resolve(
+            stored: ["model": "m", "thinking": false], secrets: ["API_KEY": "K"], owner: "測試")
+        #expect(set["thinking"] == false)
+    }
+
+    @Test("設定檔有清單外的 key 就報錯，一次列完")
+    func rejectsUnknownKeys() {
+        do {
+            _ = try fields.resolve(
+                stored: ["model": "m", "modle": "x", "thinkng": true], secrets: ["API_KEY": "K"],
+                owner: "測試")
+            Issue.record("應該要丟錯")
+        } catch let error as UnknownSettings {
+            #expect(error.keys == ["modle", "thinkng"])
+            #expect(error.message.contains("測試"))
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
+        }
+    }
+
+    @Test("解成結構時缺欄位或型別不對，都講出是哪個欄位")
+    func decodeReportsField() {
+        struct Options: Decodable {
+            var name: String
+            var enabled: Bool
+        }
+        #expect(throws: MissingSettings.self) {
+            _ = try ["enabled": true].decode(Options.self, owner: "測試")
+        }
+        do {
+            _ = try ["name": "n", "enabled": "yes"].decode(Options.self, owner: "測試")
+            Issue.record("應該要丟錯")
+        } catch let error as InvalidSetting {
+            #expect(error.key == "enabled")
+            #expect(error.message.contains("true 或 false"))
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
+        }
     }
 }

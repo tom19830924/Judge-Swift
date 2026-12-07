@@ -47,6 +47,77 @@ struct SessionStoreTests {
         #expect(messages[3].text == "好了")
     }
 
+    // MARK: - 專屬資料
+
+    @Test("推理的專屬資料分開存，讀回來掛回同一塊")
+    func roundTripsBlockExtras() async throws {
+        let store = try await makeStore()
+        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let first = Reasoning(
+            id: "rsn_a", text: "先想",
+            extra: BlockExtra(provider: "mixroute", model: "claude-opus-5", data: ["signature": "S1"]))
+        // 同一則裡兩塊推理：確認兩筆專屬資料都對到剛寫入的那則訊息
+        let second = Reasoning(
+            id: "rsn_b", text: "",
+            extra: BlockExtra(provider: "mixroute", model: "claude-opus-5", data: ["signature": "S2"]))
+        let call = ToolCall(id: "c1", name: "read_file", input: [:])
+        try await store.append(.user("嗨"), to: info.id)
+        try await store.append(
+            Message(role: .assistant, content: [.reasoning(first), .toolCall(call), .reasoning(second)]),
+            to: info.id)
+        try await store.append(.toolResults([ToolResult(callID: "c1", content: "內容")]), to: info.id)
+
+        let messages = try await store.messages(of: info.id)
+        #expect(messages[1].content == [.reasoning(first), .toolCall(call), .reasoning(second)])
+    }
+
+    @Test("通用的 content 裡看不到專屬資料")
+    func keepsExtrasOutOfContent() async throws {
+        let store = try await makeStore()
+        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let reasoning = Reasoning(
+            id: "rsn_a", text: "先想",
+            extra: BlockExtra(provider: "mixroute", model: "m", data: ["signature": "SECRET-SIG"]))
+        try await store.append(Message(role: .assistant, content: [.reasoning(reasoning)]), to: info.id)
+
+        let rows = try await store.database.query("SELECT content FROM messages")
+        let content = try #require(rows.first?.string("content"))
+        #expect(content.contains("rsn_a"))
+        #expect(!content.contains("SECRET-SIG"))
+        #expect(!content.contains("mixroute"))
+    }
+
+    @Test("沒有專屬資料的推理讀回來就只有通用部分")
+    func readsReasoningWithoutExtras() async throws {
+        let store = try await makeStore()
+        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        try await store.append(
+            Message(role: .assistant, content: [.reasoning(Reasoning(id: "rsn_a", text: "想")), .text("好")]),
+            to: info.id)
+        let messages = try await store.messages(of: info.id)
+        #expect(messages[0].content == [.reasoning(Reasoning(id: "rsn_a", text: "想")), .text("好")])
+    }
+
+    @Test("專屬資料只屬於自己的對話，不會被別段的同名 id 蓋掉")
+    func extrasAreScopedToSession() async throws {
+        let store = try await makeStore()
+        let one = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let two = try await store.createSession(chatID: "100", title: "乙", model: "m")
+        let extra = BlockExtra(provider: "mixroute", model: "m", data: ["signature": "S1"])
+        try await store.append(
+            Message(role: .assistant, content: [.reasoning(Reasoning(id: "rsn_a", text: "", extra: extra))]),
+            to: one.id)
+        try await store.append(
+            Message(role: .assistant, content: [.reasoning(Reasoning(id: "rsn_x", text: ""))]), to: two.id)
+
+        let messages = try await store.messages(of: two.id)
+        guard case .reasoning(let reasoning) = messages.first?.content.first else {
+            Issue.record("應該是推理")
+            return
+        }
+        #expect(reasoning.extra == nil)
+    }
+
     @Test("存訊息會累加則數並記下 token 數")
     func appendUpdatesStats() async throws {
         let store = try await makeStore()

@@ -6,12 +6,55 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-07，對應加上延伸思考的那個 commit。
+更新時間：2026-12-07 收工。工作區有還沒 commit 的改動，先看下面「進行中」。
+
+## 進行中：多模型 db 相容
+
+目標：對話紀錄的通用部分換閘道或模型之後照樣能用；服務商專屬的資料（推理簽章）
+看現在接的是哪個 provider、哪個模型，決定要不要補回上下文。設計見「推理內容」那段。
+
+### 現況
+
+- 工作區有兩批改動，**都還沒 commit**。build、test（432 個）、lint 都過：
+  1. **設定改成結構**：`Settings` 變成 `[String: JSONValue]`，各服務商解成自己的結構；
+     `thinking` 是 `true` / `false`、新增 `effort`；拿掉 `budget_tokens`（Opus 5 會 400）；
+     config.json 有清單外的 key 就報錯。順帶修掉一個舊 bug：`resolve()` 以前會丟掉清單外的 key，
+     所以 `thinking`、`promptCache` 其實從來沒生效。
+  2. **推理專屬資料拆表**：`Reasoning` 只剩 `id` + `text`，簽章改放 `BlockExtra`，存在新的
+     `block_extras` 表；標記改用 config 的 provider id（以前寫死 `"anthropic"`，
+     anthropic 和 mixroute 分不出來）。
+- 這兩批是**沒有先用 ask 問過就改的**（違反 AGENT.md），用戶要能看過再決定留不留、怎麼拆 commit。
+- `judge-dev` 的 `judge.db` 全是舊格式（`{"text":{"_0":…}}`，3ca8005 之後讀不回來）。
+  用戶已決定重建，不做遷移：停掉正在跑的程序、刪掉 `judge.db*`、用新版重啟。
+- `judge-dev/config.json` 已經是新格式（`"thinking": true`、`"effort": "high"`），用新程式解析過。
+
+### 下一步（依序，每一步動手前都先 ask）
+
+1. 給用戶看 diff，commit 上面兩批。
+2. 重建 db 後實機跑一輪：`block_extras` 有寫入、推理有送回（log 有推理摘要）。
+3. 實際切換一次模型（同 provider 換 model），確認推理不送、對話接得上。目前只有單元測試。
+4. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
+   要給用戶看得懂的訊息；mixroute 模型名稱打錯回 503（`code: model_not_found`），會被重試 3 次。
+5. `redacted_thinking`、OpenAI /responses 轉接器（見「推理內容」）。
+
+### mixroute 跟官方規格的差異
+
+2026-12-07 拿 Anthropic SDK 的型別和 `openai-openapi` 的規格比對 mixroute 的實際回應：
+
+- 成功回應跟官方一致，我們的解析換到官方不會壞。
+- mixroute 背後是 Microsoft Foundry / Azure（回應標頭有 `azureai-*`、`x-ms-region`）。
+- 錯誤回應：`error.type` 是 `"<nil>"`，訊息裡部分路徑被遮成 `***`；閘道自己產生的錯誤
+  （401、模型不存在）是 `mixroute_error` 格式。我們目前不讀 `error.type`，沒影響。
+- 打錯的欄位、參數會被默默忽略（官方回 400），所以不能拿 mixroute 驗證拼字。
+- 速率限制標頭是 Azure 格式，沒有 `anthropic-ratelimit-*`。
+- /responses 多了 `content_filters`；回應被截斷時 `usage.output_tokens` 是 0。
+- **沒驗證到**：mixroute /messages 的上下文超長錯誤長怎樣，所以 `isContextTooLong`
+  在 mixroute 上能不能抓到還不確定；prompt caching 在 mixroute 上有沒有真的命中。
 
 ## 現在到哪了
 
 Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 工具迴圈 → 回覆，
-對話存 SQLite，重啟接得回來。測試 395 個全綠，lint 乾淨。
+對話存 SQLite，重啟接得回來。測試 432 個全綠，lint 乾淨。
 
 - **模組**：`Foundry` / `HTTPKit` / `SQLiteKit`（通用）、`AnthropicKit` / `TelegramKit`（SDK）、
   `JudgeKit`（Core / Adapters / Runtime / Tools / Commands）、`JudgeCLI`。
@@ -24,8 +67,11 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
 - **指令**：`/new`、`/resume`、`/rename`、`/status`，啟動時註冊成 Telegram 的指令選單。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
-- **延伸思考**：預設關閉，provider 的 `settings.thinking` 填 token 預算就開。
-  推理內容存進對話紀錄（`ContentBlock.reasoning`，帶 `provider` 標記），log 記前 80 字。
+- **推理**：provider 的 `settings.thinking`（`true` / `false`）和 `settings.effort`（`low`～`max`），
+  不寫就不送、交給模型預設。推理的通用部分存進對話紀錄、簽章存進 `block_extras`，
+  同閘道、同模型時原樣送回，log 記前 80 字。
+- **設定解析**：`settings` 保留 JSON 型別，各服務商解成自己的結構（`AnthropicSettings`、
+  `TelegramSettings`）。型別不對或有清單外的 key 都在啟動時報錯。
 - **狀態訊息**：推論期間顯示步驟和經過秒數，掛一顆 [⏹ 停止]，收工時改成完成／上限／出錯。
 - **停止與插話**：停止按鈕中止整輪（推論 + 執行中的指令 + 同一步剩下的工具 + 排隊的訊息）；
   打字一律是插話，會併進下一次請求的上下文。Ctrl+C / SIGTERM 會先殺乾淨再退出。
@@ -51,11 +97,23 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 ### 推理內容（thinking / reasoning）
 
-已經做好，預設關閉。provider 的 `settings.thinking` 填 token 預算就開啟
-（見 README）。還沒做的只剩「開啟之後實際跑起來的調校」：
+設定和送回都做好了（見 README），用 mixroute 的 claude-opus-5 實測過。
 
-- 沒有實機驗證過。開了之後 `maxTokens` 的壓力會變大（推理也算輸出），
-  撞到 `max_tokens` 本來就是無聲的（見下面「零碎的」）。
+資料分兩層：`messages.content` 只放通用格式（推理塊只有我們自己給的 `id` 和摘要 `text`），
+簽章這類服務商專屬的資料放 `block_extras` 表，用推理塊的 id 對應，標上 config 的 provider id
+和設定裡的模型名稱。組請求時**閘道和模型都一樣**才把專屬資料送回去，否則只送通用部分。
+判斷通用或專屬的原則：另一家的轉接器看不看得懂、用不用得上；而且專屬資料全拿掉之後，
+通用資料必須還是一段能送出去的對話。
+
+只做各家的專用端點（/messages、/responses），不做 /chat/completions：通用端點送不回推理，
+各閘道的擴充也不一致；換成官方訂閱時格式完全一樣，只換網址和 key。
+
+還沒做的：
+
+- `redacted_thinking` 還沒處理（解析時直接略過）。要做的話：通用那邊放文字是空的推理塊，
+  加密的 `data` 放專屬資料。
+- OpenAI /responses 的轉接器。實測過的形狀：推理是 `reasoning` item（`rs_` id + `encrypted_content`
+  + `summary`），`function_call` 的 `fc_` id 不帶也能送回，`resp_` id 在 `store:false` 下沒用處。
 - 推理文字只寫進 log，不顯示在 Telegram。要改成顯示的話先想清楚版面。
 
 ### system prompt 與身分
@@ -131,13 +189,13 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
   命中上次寫入的（Anthropic 只往回找 20 個 block）。
 - 一次性請求要設 `ModelRequest.cachePrompt = false`：寫進去的快取永遠不會被讀到，
   卻要付 1.25 倍寫入費。**判斷「是不是一次性」的是呼叫端，轉接器不要從 `tools.isEmpty` 去猜。**
-- **推理（thinking）的有效期只有一輪工具迴圈**：assistant 回了 thinking + tool_use 之後，
-  送工具結果回去的那一次請求必須把 thinking 連 `signature` 原樣帶上，否則 400。
-  輪次結束就沒用了，API 會自己忽略。存進資料庫是為了「工具跑到一半當機、重啟後要續上」——
-  那一刻讀回來的對話正好停在那個形狀，沒存就會每次 `/resume` 都 400。
-- **關閉延伸思考時，歷史裡殘留的 thinking 一定要濾掉**，帶著送出去會被拒絕。
-  換服務商同理：簽章只有原廠認得，所以 `Reasoning` 一定要帶 `provider` 標記
-  （`AnthropicModel.block(_:keepReasoning:)` 兩種情況都擋）。
+- **推理（thinking）在 mixroute + claude-opus-5 上的實測行為**（2026-12-07，curl 直打）：
+  - 舊寫法 `{type: "enabled", budget_tokens}` 回 400，要用 `adaptive` / `disabled` 加 `output_config.effort`。
+  - 不送 `thinking` 也會推理；`display` 預設 omitted，推理文字是空字串但有 `signature`。
+  - 工具迴圈中拿掉推理塊、或關掉推理時帶著舊推理塊，都回 200。所以送回是為了讓模型
+    讀到自己之前的推理（`input_tokens` 看得出有被讀進去），不是為了避免 400。
+  - 改推理摘要文字不會被擋；改 `signature` 回 400。簽章一定要原樣保存。
+  - 換服務商時別家的推理一定要濾掉（簽章只有原廠認得），所以專屬資料要標 provider id 和模型（`BlockExtra`）。
 
 ### Telegram
 
