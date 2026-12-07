@@ -42,8 +42,7 @@ public actor Agent {
     var nextQueueId = 0
     /// 一則訊息最多做幾輪推論，防止工具迴圈停不下來。建好就不會變，所以不需要隔離。
     nonisolated let maxSteps: Int
-    /// 多久重送一次「正在輸入中」。Telegram 的效果只維持幾秒，所以要比那個短。
-    let typingInterval: Duration
+    let typing: TypingIndicator
     /// 沒有新動作時，隔多久更新一次狀態訊息的經過時間。測試會調短。
     let statusTick: Duration
 
@@ -101,7 +100,7 @@ public actor Agent {
         self.tools = Dictionary(tools.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         self.toolSpecs = tools.map(\.spec)
         self.maxSteps = maxSteps
-        self.typingInterval = typingInterval
+        self.typing = TypingIndicator(channel: channel, interval: typingInterval)
         self.statusTick = statusTick
         self.logger = logger
         self.systemPrompt = systemPrompt
@@ -243,7 +242,7 @@ public actor Agent {
     func runMessage(
         chatID: String, texts: [String], status: TurnStatus, started: ContinuousClock.Instant
     ) async {
-        let typing = startTyping(chatID: chatID)
+        let typing = self.typing.start(chatID: chatID)
         defer { typing.cancel() }
 
         let turnLog = TurnLog(logger: logger, chatID: chatID)
@@ -617,7 +616,7 @@ public actor Agent {
 
         var title = SessionTitle.from(argument)
         if argument.isEmpty {
-            let typing = startTyping(chatID: chatID)
+            let typing = self.typing.start(chatID: chatID)
             defer { typing.cancel() }
             do {
                 let response = try await model.complete(SessionTitle.request(for: session.history))
@@ -670,17 +669,5 @@ public actor Agent {
         // 昨晚 23:50 在今天下午看會變成「14小時前」，剛過午夜看更會變成「40分鐘前」。
         return formatter.localizedString(
             for: calendar.startOfDay(for: date), relativeTo: calendar.startOfDay(for: now))
-    }
-
-    /// 推論期間持續顯示「正在輸入中」，效果只維持幾秒所以要定期重送
-    func startTyping(chatID: String) -> Task<Void, Never> {
-        let channel = channel
-        let interval = typingInterval
-        return Task {
-            while !Task.isCancelled {
-                try? await channel.typing(chatID: chatID)
-                do { try await Task.sleep(for: interval) } catch { return }
-            }
-        }
     }
 }
