@@ -19,6 +19,7 @@ struct AgentPathsTests {
         #expect(paths.config == "/tmp/.judge/agents/dev/config.json")
         #expect(paths.env == "/tmp/.judge/agents/dev/.env")
         #expect(paths.identity == "/tmp/.judge/agents/dev/IDENTITY.md")
+        #expect(paths.pid == "/tmp/.judge/agents/dev/judge.pid")
     }
 
     @Test("不合法的代理人名稱會被擋掉")

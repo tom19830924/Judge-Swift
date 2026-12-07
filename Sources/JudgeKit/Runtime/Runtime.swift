@@ -9,6 +9,8 @@ public enum Runtime {
         public var channel: any Channel
         /// 正在執行的指令。整個程式被中斷時要先把它們收掉。
         public var commands: ShellProcessRegistry
+        /// 這個代理人的佔用鎖，結束時要放掉
+        public var lock: PIDLock
         /// 啟動時要報告的一行訊息
         public var banner: String
     }
@@ -19,10 +21,12 @@ public enum Runtime {
         logger: Logger = .standard,
     ) async throws {
         let launch = try await prepare(arguments: arguments, cwd: cwd, logger: logger)
+        defer { launch.lock.release() }
         logger.log(launch.banner)
         let agent = launch.agent
         // defer 讓這些來源活到函式結束為止：被釋放掉的話訊號就沒人接了
-        let interrupts = installInterruptHandlers(commands: launch.commands, logger: logger)
+        let interrupts = installInterruptHandlers(
+            commands: launch.commands, lock: launch.lock, logger: logger)
         defer { for source in interrupts { source.cancel() } }
         // 先更新指令選單：整份覆蓋，把上一版留下的舊指令蓋掉。
         // 註冊不上不影響對話，記一行就好，不要讓代理人起不來
@@ -56,6 +60,13 @@ public enum Runtime {
         // 只讀代理人資料夾的 .env，機密直接傳給需要的人，不寫進程序的環境變數
         let secrets = DotEnv.load(from: paths.env)
         let config = try Config.load(from: paths.config)
+        // 佔住這個代理人。要在開資料庫和連線之前：被擋下來的那個不該碰到 judge.db，
+        // 更不該去搶 bot token
+        let lock = try PIDLock.acquire(path: paths.pid)
+        // 取鎖之後任何一步失敗都要放掉：設定寫錯而起不來的話，鎖留著會讓下一次啟動
+        // 多繞一圈殘留檔的判斷
+        var launched = false
+        defer { if !launched { lock.release() } }
 
         let provider = try Registry.provider(id: config.provider.id)
         let channelKind = try Registry.channel(id: config.channel.id)
@@ -85,10 +96,12 @@ public enum Runtime {
             SystemPrompt(identityPath: identityPath, channelName: channelName).text
         }
 
+        launched = true
         return Launch(
             agent: agent,
             channel: channel,
             commands: commands,
+            lock: lock,
             // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
             banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）\n工作目錄：\(cwd)",
         )
@@ -106,7 +119,7 @@ public enum Runtime {
     ///
     /// 退出碼照 Unix 慣例用 128 加訊號編號：Ctrl+C 是 130、SIGTERM 是 143。
     static func installInterruptHandlers(
-        commands: ShellProcessRegistry, logger: Logger
+        commands: ShellProcessRegistry, lock: PIDLock, logger: Logger
     ) -> [DispatchSourceSignal] {
         [SIGINT, SIGTERM].map { number in
             signal(number, SIG_IGN)
@@ -115,6 +128,8 @@ public enum Runtime {
             source.setEventHandler {
                 let name = number == SIGINT ? "Ctrl+C" : "SIGTERM"
                 let killed = commands.killAll(reason: "judge 收到 \(name)，已中止")
+                // exit 不會跑 defer，鎖得在這裡自己放掉
+                lock.release()
                 logger.log(
                     killed > 0
                         ? "收到 \(name)，已終止 \(killed) 個正在執行的指令，結束。"

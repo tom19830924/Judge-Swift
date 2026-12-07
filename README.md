@@ -20,6 +20,7 @@ swift run judge <代理人名稱>
 - `.env` — API key、bot token（不要進版控）
 - `IDENTITY.md` — 代理人的身分、人格、規則（可選）
 - `judge.db` — 對話紀錄，自動建立（不要進版控）
+- `judge.pid` — 執行中才有，防止同一個代理人同時跑兩個（不要進版控）
 
 `config.json` 範例：
 

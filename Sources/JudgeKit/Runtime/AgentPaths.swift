@@ -12,6 +12,8 @@ public struct AgentPaths: Sendable {
     public var identity: String { dir + "/IDENTITY.md" }
     /// 對話紀錄的資料庫
     public var db: String { dir + "/judge.db" }
+    /// 正在跑的程式，防止同一個代理人同時跑兩個
+    public var pid: String { dir + "/judge.pid" }
 
     public init(home: String, name: String) throws {
         guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {

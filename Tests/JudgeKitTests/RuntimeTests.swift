@@ -146,4 +146,45 @@ struct RuntimeTests {
             _ = launch.agent
         }
     }
+
+    @Test("組裝成功會佔住這個代理人，放掉之後檔案就不見了")
+    func holdsLockWhilePrepared() async throws {
+        try await withAgent { cwd in
+            let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+            let path = cwd + "/.judge/agents/demo/judge.pid"
+            #expect(FileManager.default.fileExists(atPath: path))
+            launch.lock.release()
+            #expect(!FileManager.default.fileExists(atPath: path))
+        }
+    }
+
+    @Test("同一個代理人已經在跑時，後來的那個起不來")
+    func rejectsSecondInstanceOfSameAgent() async throws {
+        try await withAgent { cwd in
+            // 測試自己就是一個程序，再呼叫一次 prepare 會被當成「同一個程序重複取鎖」而放行。
+            // 要模擬別人佔著，就寫一個確定活著、又確定不是自己的 pid：1 是 launchd/init
+            let path = cwd + "/.judge/agents/demo/judge.pid"
+            try "1\n".write(toFile: path, atomically: true, encoding: .utf8)
+            do {
+                _ = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+                Issue.record("應該要丟錯")
+            } catch let error as RuntimeError {
+                #expect(error.message.contains("已經在執行"))
+            }
+            // 被擋下來的那個不可以動到別人的鎖
+            #expect(PIDLock.readOwner(path: path) == 1)
+        }
+    }
+
+    @Test("設定壞掉而起不來時不會留下鎖")
+    func releasesLockWhenPrepareFails() async throws {
+        let config = #"""
+            {"provider":{"id":"nope","settings":{}},
+             "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
+            """#
+        try await withAgent(config: config) { cwd in
+            _ = try? await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
+            #expect(!FileManager.default.fileExists(atPath: cwd + "/.judge/agents/demo/judge.pid"))
+        }
+    }
 }
