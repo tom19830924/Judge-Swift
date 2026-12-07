@@ -161,6 +161,46 @@ struct TelegramChannelTests {
         #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.expiredNote)")
     }
 
+    @Test("按下狀態訊息上的停止按鈕，轉成控制事件交出去，不碰等待中的問題")
+    func forwardsControlButton() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        let received = Received()
+        let query = TelegramCallbackQuery(
+            id: "cb-1", from: TelegramUser(id: 42),
+            message: TelegramMessage(
+                messageID: 9, text: "⏳ 步驟 3", chat: TelegramChat(id: 100, type: "private")),
+            data: TelegramChannel.controlPrefix + "stop")
+        let controls = ControlBox()
+        await channel.handle(query) {
+            await received.add($0.text)
+            await controls.set($0.control)
+        }
+
+        #expect(await controls.value == .stop)
+        #expect(await received.texts == [""], "控制按鈕不該被當成用戶打的字")
+        // 只回報收到，不改寫訊息：狀態訊息由代理人自己收尾
+        #expect(await transport.requests.map(\.url.path) == ["/botT/answerCallbackQuery"])
+    }
+
+    @Test("狀態訊息帶著控制按鈕送出，改寫時重新帶上，收尾時移除")
+    func statusMessageCarriesControls() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let status = try await makeChannel(transport).sendStatus(
+            chatID: "100", text: "⏳ 開始", controls: [.stop])
+        await status.update("⏳ 步驟 2", [.stop])
+        await status.update("✅ 完成", [])
+
+        let sent = try await transport.requestBody(0)
+        let button = sent["reply_markup"]?["inline_keyboard"]?.arrayValue?.first?.arrayValue?.first
+        #expect(button?["text"]?.stringValue == ControlAction.stop.label)
+        #expect(button?["callback_data"]?.stringValue == TelegramChannel.controlPrefix + "stop")
+        // editMessageText 沒帶 reply_markup 會把按鈕拿掉，所以改寫時要重新帶
+        #expect(
+            try await transport.requestBody(1)["reply_markup"]?["inline_keyboard"]?.arrayValue?.count == 1)
+        #expect(try await transport.requestBody(2)["reply_markup"]?["inline_keyboard"] == .array([]))
+    }
+
     @Test("沒送過任何按鈕時，按鈕事件一律當成過期")
     func treatsUnknownButtonAsExpired() async throws {
         // 重啟後記憶清空就是這個情況：代理人對當時的狀況也沒有記憶了
@@ -401,4 +441,10 @@ func waitUntil(timeout: Duration = .seconds(10), _ condition: @Sendable () async
 actor Received {
     var texts: [String] = []
     func add(_ text: String) { texts.append(text) }
+}
+
+/// 記下交出去的控制事件
+actor ControlBox {
+    var value: ControlAction?
+    func set(_ value: ControlAction?) { self.value = value }
 }

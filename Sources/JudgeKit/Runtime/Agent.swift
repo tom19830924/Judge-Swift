@@ -25,7 +25,7 @@ public actor Agent {
     /// 每個聊天室「這個編號以前排進來的訊息都不要做了」。
     /// 中止時連排隊中的一起丟掉：那些是用戶喊停之前講的話。
     var droppedBefore: [String: Int] = [:]
-    /// 不排隊、收到就處理的工作（目前只有 /stop）。``drain()`` 也要等它們，
+    /// 不排隊、收到就處理的工作（目前只有停止按鈕）。``drain()`` 也要等它們，
     /// 否則測試會在回應送出之前就結束。
     var urgent: [Int: Task<Void, Never>] = [:]
     /// 每個聊天室「現在還能併進去的那一批」的編號。
@@ -56,14 +56,11 @@ public actor Agent {
     /// 撞到步數上限時，那顆按鈕送出的字。等同用戶自己打，所以不需要額外的指令。
     public static let continueWord = "繼續"
 
-    /// 中止目前這一輪。單獨列出來是因為它要在進佇列之前就被認出來。
-    public static let stopCommand = Command(name: "stop", description: "停止目前正在做的事")
-
     /// 中止後寫進上下文的系統備註
     /// 喊停時還沒輪到的工具呼叫，用這句當結果
     static let skippedNote = "（已中止，沒有執行）"
     static let stoppedNote =
-        "[系統備註] 上一輪處理被用戶用 /stop 中止，沒有做完。除非用戶要求，不要接著做；"
+        "[系統備註] 上一輪處理被用戶按停止中止，沒有做完。除非用戶要求，不要接著做；"
         + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
 
     /// 進行中的一段對話：基本資料加上送給模型的完整上下文
@@ -115,8 +112,8 @@ public actor Agent {
         nextQueueId += 1
         let id = nextQueueId
         // 中止一定要在進佇列之前攔下來：排進去的話得等那一輪跑完才輪到它，
-        // 等於在事情做完之後才被聽到，跟沒有這個指令一樣
-        guard !Self.isStopCommand(incoming.text) else {
+        // 等於在事情做完之後才被聽到，跟沒有這個按鈕一樣
+        guard incoming.control != .stop else {
             urgent[id] = Task { [weak self] in
                 await self?.stopNow(chatID: incoming.chatID)
                 await self?.finishUrgent(id: id)
@@ -155,11 +152,6 @@ public actor Agent {
             await finishQueue(chatID: chatID, id: id)
         }
         queues[chatID] = Queued(id: id, task: task)
-    }
-
-    /// 中止不走 ``runCommand(_:chatID:)`` 那套解析：它在佇列裡面才分流，太晚了
-    static func isStopCommand(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines) == stopCommand.slashed
     }
 
     /// 等所有排隊中的訊息處理完（測試用）
@@ -224,7 +216,7 @@ public actor Agent {
         let status = TurnStatus(
             channel: channel, chatID: chatID, started: started,
             tick: statusTick, logger: logger)
-        // 推論本體放進一個可以取消的 Task，/stop 取消的就是它。
+        // 推論本體放進一個可以取消的 Task，停止按鈕取消的就是它。
         // 不能直接取消佇列裡那個：那個存的是最新排進來的，不是正在跑的這個。
         let work = Task { [weak self] in
             guard let self else { return }
@@ -402,14 +394,14 @@ public actor Agent {
 
     /// 問模型。期間收到新訊息會中止這次請求並回傳 nil，呼叫端要放棄這一輪。
     ///
-    /// 要跟 /stop 分開：/stop 取消的是外層那個 Task，這裡要往上丟；
+    /// 要跟停止按鈕分開：停止取消的是外層那個 Task，這裡要往上丟；
     /// 新訊息只中止 ``thinking`` 裡這一個請求，外層沒有被取消，所以回 nil。
     func think(chatID: String, request: ModelRequest) async throws -> ModelResponse? {
         let task = Task { try await model.complete(request) }
         thinking[chatID] = task
         defer { thinking[chatID] = nil }
         do {
-            // 外層被 /stop 取消時，這個子 Task 不會自動跟著取消（它不是結構化的子任務），
+            // 外層被停止按鈕取消時，這個子 Task 不會自動跟著取消（它不是結構化的子任務），
             // 所以要自己轉手下去
             return try await withTaskCancellationHandler {
                 try await task.value
@@ -506,8 +498,9 @@ public actor Agent {
     ///
     /// 這是唯一的事實來源：``runCommand(_:chatID:)`` 的分支要跟這份清單一致，
     /// 有測試會檢查。加指令時兩邊一起改。
+    ///
+    /// 沒有「停止」：中止是狀態訊息上的按鈕（``ControlAction/stop``），不是要打出來的指令。
     public static let commands: [Command] = [
-        stopCommand,
         Command(name: "new", description: "開新的對話"),
         Command(name: "resume", description: "恢復之前的對話"),
         Command(name: "rename", description: "幫目前的對話取名稱，不帶名稱就由模型取"),
@@ -519,10 +512,6 @@ public actor Agent {
         let name = parts.first.map(String.init) ?? text
         let argument = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
         switch name {
-        case Self.stopCommand.slashed:
-            // 正常情況下 handleMessage 已經攔下來了，這裡是為了讓指令清單的每一項
-            // 都真的有對應的分支（有測試在檢查）
-            await stopNow(chatID: chatID)
         case "/new":
             sessions[chatID] = nil
             try? await channel.send(chatID: chatID, text: "✨ 已開新的對話。之前的對話都還在，打 /resume 可以切回去。")

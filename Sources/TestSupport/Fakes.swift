@@ -10,6 +10,8 @@ public actor FakeChannel: Channel {
     public private(set) var commands: [Command]?
     /// 送出的狀態訊息，每則記錄它歷次的內容（含第一次送出的文字）
     public private(set) var statuses: [[String]] = []
+    /// 跟 ``statuses`` 一一對應：每則狀態訊息歷次掛著的控制按鈕
+    public private(set) var statusControls: [[[ControlAction]]] = []
     private var incoming: [IncomingMessage]
 
     public init(incoming: [IncomingMessage] = []) {
@@ -33,17 +35,21 @@ public actor FakeChannel: Channel {
         self.commands = commands
     }
 
-    public func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+    public func sendStatus(
+        chatID: String, text: String, controls: [ControlAction]
+    ) async throws -> StatusMessage {
         let index = statuses.count
         statuses.append([text])
-        return StatusMessage { [weak self] updated in
-            await self?.appendStatus(at: index, updated)
+        statusControls.append([controls])
+        return StatusMessage { [weak self] updated, controls in
+            await self?.appendStatus(at: index, updated, controls)
         }
     }
 
-    private func appendStatus(at index: Int, _ text: String) {
+    private func appendStatus(at index: Int, _ text: String, _ controls: [ControlAction]) {
         guard statuses.indices.contains(index) else { return }
         statuses[index].append(text)
+        statusControls[index].append(controls)
     }
 
     /// 每則狀態訊息最後顯示的內容

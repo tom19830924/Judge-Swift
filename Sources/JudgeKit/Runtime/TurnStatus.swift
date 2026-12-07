@@ -10,7 +10,13 @@ import Foundry
 /// 實測真正久的是等模型回應（工具大多一秒內就跑完），所以進度以「第幾步」為單位，
 /// 不報工具細節。沒有新動作時每滿 `tick` 更新一次經過時間，證明還活著。
 /// 間隔由 ``Agent`` 給，預設值是 ``Agent/statusTick``。
+///
+/// 推論期間訊息底下掛著停止按鈕（TG 版的 Esc），收尾時跟著移除：
+/// 按鈕只在有東西可停的時候存在，語意才清楚。
 actor TurnStatus {
+    /// 推論期間掛在狀態訊息上的控制按鈕
+    static let controls: [ControlAction] = [.stop]
+
     /// 各段之間的分隔符。emoji 已經說明了狀態，所以不寫「處理中」這類廢話，
     /// 剩下的全是數據，用間隔點排起來比破折號乾淨。
     static let separator = " · "
@@ -62,7 +68,7 @@ actor TurnStatus {
         case done
         /// 撞到步數上限，沒做完就停了
         case limited
-        /// 用戶按了 /stop，中途停下
+        /// 用戶按了停止，中途停下
         case cancelled
         /// 推論期間收到新訊息，這一輪作廢，由帶著新訊息的那一輪接手
         case interrupted
@@ -88,7 +94,8 @@ actor TurnStatus {
         var line = ([outcome.headline, "\(step) 步", Self.elapsedText(elapsed)])
             .joined(separator: Self.separator)
         if case .failed(let reason) = outcome { line += "\n" + reason.firstLine(max: 80) }
-        await message.update(line)
+        // 收尾就沒有東西可停了，按鈕一起移掉
+        await message.update(line, [])
     }
 
     private var elapsed: Duration { .now - started }
@@ -97,7 +104,8 @@ actor TurnStatus {
     private func show() async {
         guard message == nil else { return }
         do {
-            message = try await channel.sendStatus(chatID: chatID, text: text(elapsed: elapsed))
+            message = try await channel.sendStatus(
+                chatID: chatID, text: text(elapsed: elapsed), controls: Self.controls)
         } catch {
             logger.log(tag: chatID, "送不出狀態訊息：\(error.readableMessage)")
         }
@@ -105,7 +113,7 @@ actor TurnStatus {
 
     private func refresh() async {
         guard let message else { return }
-        await message.update(text(elapsed: elapsed))
+        await message.update(text(elapsed: elapsed), Self.controls)
     }
 
     /// 「⏳ 步驟 3 · 經過 125 秒」。還沒過一秒就改講「開始」：

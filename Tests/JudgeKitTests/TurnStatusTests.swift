@@ -145,7 +145,9 @@ struct TurnStatusTests {
 private struct FailingStatusChannel: Channel {
     func start(onMessage: @escaping @Sendable (IncomingMessage) async -> Void) async throws {}
     func send(chatID: String, text: String, buttons: [ChoiceButton]) async throws {}
-    func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+    func sendStatus(
+        chatID: String, text: String, controls: [ControlAction]
+    ) async throws -> StatusMessage {
         throw ToolError.failed("送不出去")
     }
 }

@@ -50,6 +50,9 @@ public struct TelegramChannel: Channel {
     static let typedNote = "✍️ 已直接回覆"
     /// 選中的那一項前面的標記，一眼看出這是「已經選了的答案」
     static let chosenMark = "✅ "
+    /// 控制按鈕的 callback_data 前綴，用來跟 ask 的選項分開。
+    /// 選項的 callback_data 就是選項文字本身，模型不會寫出這種開頭。
+    static let controlPrefix = "#control:"
 
     let client: TelegramClient
     /// 只處理這些帳號的私訊。這是唯一的門，因為任何人都找得到這個 bot。
@@ -114,20 +117,35 @@ public struct TelegramChannel: Channel {
 
     /// 狀態訊息靜音送出：長任務期間會更新好幾次，每次都讓手機響很吵。
     /// 改寫失敗（網路問題、內容沒變）不影響任務本身，所以只記 log。
-    public func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+    ///
+    /// 控制按鈕每次改寫都要重新帶上：`editMessageText` 沒帶 reply_markup 的話，
+    /// 按鈕會跟著消失。收尾時給空的，送出空按鈕組才會把按鈕移掉。
+    public func sendStatus(
+        chatID: String, text: String, controls: [ControlAction]
+    ) async throws -> StatusMessage {
         let sent = try await client.sendMessage(
-            chatID: chatID, text: text, disableNotification: true)
+            chatID: chatID, text: text, replyMarkup: Self.controlMarkup(for: controls),
+            disableNotification: true)
         guard let messageID = sent.last?.messageID else { return .unsupported }
         let client = client
         let logger = logger
-        return StatusMessage { updated in
+        return StatusMessage { updated, controls in
             do {
                 try await client.editMessageText(
-                    chatID: chatID, messageID: messageID, text: updated, replyMarkup: nil)
+                    chatID: chatID, messageID: messageID, text: updated,
+                    replyMarkup: Self.controlMarkup(for: controls) ?? .empty)
             } catch {
                 logger.log(tag: chatID, "更新狀態訊息失敗：\(error.readableMessage)")
             }
         }
+    }
+
+    static func controlMarkup(for controls: [ControlAction]) -> InlineKeyboardMarkup? {
+        guard !controls.isEmpty else { return nil }
+        return InlineKeyboardMarkup(
+            oneButtonPerRow: controls.map {
+                InlineKeyboardButton(text: $0.label, callbackData: controlPrefix + $0.rawValue)
+            })
     }
 
     /// Telegram 的 setMyCommands 是整份覆蓋，所以不用先刪：
@@ -149,11 +167,29 @@ public struct TelegramChannel: Channel {
 
     /// 處理一次按鈕事件：先回報收到（手機上的按鈕才會停止轉圈），
     /// 再判斷這顆按鈕是不是還有效，有效才轉成訊息交給代理人。
+    ///
+    /// 控制按鈕不走「只有最新一則問題有效」那套：它不是在回答問題，
+    /// 而且不會碰到等待中的問題。過期的（這一輪已經結束、或重啟前留下的）
+    /// 照樣交出去，由代理人回答「現在沒有正在處理的工作」，用戶才知道按了沒作用。
     func handle(
         _ query: TelegramCallbackQuery, onMessage: @escaping @Sendable (IncomingMessage) async -> Void
     ) async {
         try? await client.answerCallbackQuery(id: query.id)
-        guard let incoming = incoming(from: query), let message = query.message else { return }
+        guard var incoming = incoming(from: query), let message = query.message else { return }
+
+        if incoming.text.hasPrefix(Self.controlPrefix) {
+            guard
+                let control = ControlAction(
+                    rawValue: String(incoming.text.dropFirst(Self.controlPrefix.count)))
+            else {
+                logger.log(tag: incoming.chatID, "忽略不認識的控制按鈕：\(incoming.text)")
+                return
+            }
+            incoming.text = ""
+            incoming.control = control
+            await onMessage(incoming)
+            return
+        }
 
         guard await latestPrompt.claim(chatID: incoming.chatID, messageID: message.messageID) else {
             // 過期的按鈕不產生訊息：那句回答已經接不回原本的上下文了

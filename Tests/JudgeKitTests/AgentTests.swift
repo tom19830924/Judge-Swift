@@ -739,6 +739,11 @@ struct AgentStopTests {
         IncomingMessage(chatID: "1", userID: "42", text: text)
     }
 
+    /// 按下狀態訊息上的停止按鈕
+    func stopPress() -> IncomingMessage {
+        IncomingMessage(chatID: "1", userID: "42", text: "", control: .stop)
+    }
+
     /// 會跑很久的一輪：模型先叫工具，工具卡住不回來
     func slowTurn() -> (FakeTool, FakeModel) {
         (
@@ -747,7 +752,7 @@ struct AgentStopTests {
         )
     }
 
-    @Test("/stop 中止正在跑的那一輪")
+    @Test("按下停止會中止正在跑的那一輪")
     func cancelsRunningTurn() async throws {
         let (tool, model) = slowTurn()
         let channel = FakeChannel()
@@ -755,7 +760,7 @@ struct AgentStopTests {
 
         await agent.handleMessage(message("做事"))
         try await waitUntil { await tool.calls.count == 1 }
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         let texts = await channel.sentTexts
@@ -771,7 +776,7 @@ struct AgentStopTests {
 
         await agent.handleMessage(message("做事"))
         try await waitUntil { await tool.calls.count == 1 }
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
 
         // 不呼叫 drain：中止必須在那一輪還卡著的時候就回應，排進佇列的話這裡會等不到
         try await waitUntil { await channel.sentTexts.contains("⏹ 已中止。") }
@@ -786,7 +791,7 @@ struct AgentStopTests {
 
         await agent.handleMessage(message("做事"))
         try await waitUntil { await channel.finalStatuses.isEmpty == false }
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         #expect(await channel.finalStatuses.first?.contains("⏹ 已中止") == true)
@@ -802,7 +807,7 @@ struct AgentStopTests {
         try await waitUntil { await tool.calls.count == 1 }
         // 這則排在後面，用戶喊停之後就不該再做
         await agent.handleMessage(message("還有這件事"))
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         let asked = await model.requests.flatMap(\.messages).map(\.text)
@@ -819,7 +824,7 @@ struct AgentStopTests {
 
         await agent.handleMessage(message("做事"))
         try await waitUntil { await tool.calls.count == 1 }
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         // 中止之後的下一則訊息，送出去的上下文裡要看得到那則備註
@@ -848,7 +853,7 @@ struct AgentStopTests {
 
         await agent.handleMessage(message("做事"))
         try await waitUntil { await slow.calls.count == 1 }
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         #expect(await fast.calls.isEmpty, "喊停之後同一步剩下的工具還是被執行了")
@@ -863,12 +868,38 @@ struct AgentStopTests {
         .toolResult(ToolResult(callID: callID, content: Agent.skippedNote, isError: true))
     }
 
+    @Test("推論期間狀態訊息掛著停止按鈕，收尾時移除")
+    func statusCarriesStopButton() async throws {
+        let model = FakeModel(replies: [.text("好了")], duration: .milliseconds(50))
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel)
+
+        await agent.handleMessage(message("做事"))
+        await agent.drain()
+
+        let controls = try #require(await channel.statusControls.first)
+        #expect(controls.first == [.stop], "推論中看不到停止按鈕")
+        #expect(controls.last == [], "做完了停止按鈕還留著")
+    }
+
+    @Test("打 /stop 不再是指令，跟其他不認識的指令一樣")
+    func typedStopIsNotACommand() async throws {
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
+
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        #expect(await channel.sentTexts.first?.contains("不認識的指令") == true)
+        #expect(Agent.commands.contains { $0.name == "stop" } == false)
+    }
+
     @Test("沒有正在處理的工作時講清楚")
     func explainsWhenNothingIsRunning() async throws {
         let channel = FakeChannel()
         let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
 
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         #expect(await channel.sentTexts == ["現在沒有正在處理的工作。"])
@@ -882,7 +913,7 @@ struct AgentStopTests {
 
         await agent.handleMessage(message("做事"))
         try await waitUntil { await tool.calls.count == 1 }
-        await agent.handleMessage(message("/stop"))
+        await agent.handleMessage(stopPress())
         await agent.drain()
 
         await agent.handleMessage(message("換一件事"))

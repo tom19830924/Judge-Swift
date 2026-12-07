@@ -6,11 +6,31 @@ public struct IncomingMessage: Sendable, Hashable {
     public var chatID: String
     public var userID: String
     public var text: String
+    /// 不是打字，而是按了狀態訊息上的控制按鈕。有值時 `text` 沒有意義。
+    public var control: ControlAction?
 
-    public init(chatID: String, userID: String, text: String) {
+    public init(chatID: String, userID: String, text: String, control: ControlAction? = nil) {
         self.chatID = chatID
         self.userID = userID
         self.text = text
+        self.control = control
+    }
+}
+
+/// 推論期間掛在狀態訊息上的控制按鈕。
+///
+/// 跟 ``ChoiceButton`` 分開：選項按下去等同用戶打字，會進到對話裡；
+/// 控制按鈕是對代理人本身下的命令，不經過模型，也不該被當成一句話。
+/// 打字永遠只是插話，要模型理解和配合；控制按鈕才是保證有效的那一條路。
+public enum ControlAction: String, Sendable, Hashable, CaseIterable {
+    /// 中止正在跑的這一輪，相當於 Claude Code 的 Esc
+    case stop
+
+    /// 按鈕上顯示的文字
+    public var label: String {
+        switch self {
+        case .stop: return "⏹ 停止"
+        }
     }
 }
 
@@ -56,15 +76,17 @@ public struct Command: Sendable, Hashable {
 /// 長任務期間用來回報進度：訊息原地更新，不會每次都送新的一則把對話灌爆。
 /// 不支援改寫的通訊軟體用 ``StatusMessage/unsupported``，呼叫端不必分兩套寫法。
 public struct StatusMessage: Sendable {
-    /// 把訊息改寫成新的內容。失敗不該中斷任務，所以不丟錯。
-    public var update: @Sendable (String) async -> Void
+    /// 把訊息改寫成新的內容，連同底下的控制按鈕；給空的就把按鈕收掉。
+    /// 每次都要給：有些通訊軟體改寫文字時沒帶按鈕就會把按鈕拿掉。
+    /// 失敗不該中斷任務，所以不丟錯。
+    public var update: @Sendable (_ text: String, _ controls: [ControlAction]) async -> Void
 
-    public init(update: @escaping @Sendable (String) async -> Void) {
+    public init(update: @escaping @Sendable (_ text: String, _ controls: [ControlAction]) async -> Void) {
         self.update = update
     }
 
     /// 什麼都不做的狀態訊息，給不支援改寫的通訊軟體用
-    public static let unsupported = StatusMessage { _ in }
+    public static let unsupported = StatusMessage { _, _ in }
 }
 
 /// 通訊軟體（Telegram、之後可能有別的）。
@@ -79,9 +101,10 @@ public protocol Channel: Sendable {
     /// 設定輸入框旁邊的指令選單。整份覆蓋，所以送出目前支援的清單就會蓋掉上一版留下的舊指令。
     /// 不支援選單的通訊軟體用預設的空實作。
     func setCommands(_ commands: [Command]) async throws
-    /// 送一則之後可以改寫的狀態訊息，回傳改寫的手把。
+    /// 送一則之後可以改寫的狀態訊息，回傳改寫的手把。`controls` 是掛在底下的控制按鈕，
+    /// 按下去會以 ``IncomingMessage/control`` 送回來；不支援按鈕的通訊軟體忽略它。
     /// 不支援改寫的通訊軟體用預設實作，回傳 ``StatusMessage/unsupported``。
-    func sendStatus(chatID: String, text: String) async throws -> StatusMessage
+    func sendStatus(chatID: String, text: String, controls: [ControlAction]) async throws -> StatusMessage
 }
 
 extension Channel {
@@ -94,7 +117,9 @@ extension Channel {
 
     public func setCommands(_ commands: [Command]) async throws {}
 
-    public func sendStatus(chatID: String, text: String) async throws -> StatusMessage {
+    public func sendStatus(
+        chatID: String, text: String, controls: [ControlAction]
+    ) async throws -> StatusMessage {
         .unsupported
     }
 }
