@@ -829,6 +829,40 @@ struct AgentStopTests {
         #expect(latest.messages.contains { $0.text.contains("[系統備註]") })
     }
 
+    @Test("中止時同一步還沒輪到的工具不會執行")
+    func skipsRemainingToolCalls() async throws {
+        let slow = FakeTool(name: "slow_tool", duration: .seconds(30))
+        let fast = FakeTool(name: "fast_tool")
+        let model = FakeModel(replies: [
+            .response(
+                ModelResponse(
+                    content: [
+                        .toolCall(ToolCall(id: "call-1", name: "slow_tool")),
+                        .toolCall(ToolCall(id: "call-2", name: "fast_tool")),
+                    ],
+                    stopReason: .toolUse, rawStopReason: "tool_use")),
+            .text("收到"),
+        ])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [slow, fast])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await slow.calls.count == 1 }
+        await agent.handleMessage(message("/stop"))
+        await agent.drain()
+
+        #expect(await fast.calls.isEmpty, "喊停之後同一步剩下的工具還是被執行了")
+        // 沒跑的那個也要有結果，否則下一次請求會被 API 拒絕
+        await agent.handleMessage(message("再來"))
+        await agent.drain()
+        let latest = try #require(await model.requests.last)
+        #expect(latest.messages.contains { $0.content.contains(skipped("call-2")) })
+    }
+
+    func skipped(_ callID: String) -> ContentBlock {
+        .toolResult(ToolResult(callID: callID, content: Agent.skippedNote, isError: true))
+    }
+
     @Test("沒有正在處理的工作時講清楚")
     func explainsWhenNothingIsRunning() async throws {
         let channel = FakeChannel()

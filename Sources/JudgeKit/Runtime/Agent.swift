@@ -60,6 +60,8 @@ public actor Agent {
     public static let stopCommand = Command(name: "stop", description: "停止目前正在做的事")
 
     /// 中止後寫進上下文的系統備註
+    /// 喊停時還沒輪到的工具呼叫，用這句當結果
+    static let skippedNote = "（已中止，沒有執行）"
     static let stoppedNote =
         "[系統備註] 上一輪處理被用戶用 /stop 中止，沒有做完。除非用戶要求，不要接著做；"
         + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
@@ -374,6 +376,13 @@ public actor Agent {
             var results: [ToolResult] = []
             var endsTurn = false
             for call in calls {
+                // 喊停之後同一步剩下的工具不能再跑：只有跑指令的工具會理會取消，
+                // 讀寫檔的會照樣做完，等於用戶喊停了檔案還是被改。
+                // 仍然要給一個結果，工具呼叫跟結果成對，上下文才合法。
+                guard !Task.isCancelled else {
+                    results.append(ToolResult(callID: call.id, content: Self.skippedNote, isError: true))
+                    continue
+                }
                 results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
