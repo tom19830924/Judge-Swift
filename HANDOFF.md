@@ -6,15 +6,19 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-07，對應 commit `1b63152`。
+更新時間：2026-12-07，對應 Agent 重構完成的那個 commit。
 
 ## 現在到哪了
 
 Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 工具迴圈 → 回覆，
-對話存 SQLite，重啟接得回來。測試 364 個全綠，lint 乾淨。
+對話存 SQLite，重啟接得回來。測試 391 個全綠，lint 乾淨。
 
 - **模組**：`Foundry` / `HTTPKit` / `SQLiteKit`（通用）、`AnthropicKit` / `TelegramKit`（SDK）、
-  `JudgeKit`（Core / Adapters / Runtime / Tools）、`JudgeCLI`。
+  `JudgeKit`（Core / Adapters / Runtime / Tools / Commands）、`JudgeCLI`。
+- **Agent 的分工**：`Agent` 只決定訊息要排隊、併批還是中止；一輪推論是 `TurnRunner`、
+  指令是 `Commands/` 裡各自的 `ChatCommand`、對話狀態和存取是 `Conversations`、
+  分批是 `Inbox`、每個聊天室依序處理是 `ChatQueue`。`TurnRunner` 透過 `TurnHost`
+  協定跟 Agent 要插話和「可被新訊息中止的模型請求」，不認識佇列。
 - **設定**：`.judge/agents/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`。
 - **對話**：每個聊天室一段進行中的對話，同一聊天室排隊處理，步數上限（預設 30）到了停下來
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
@@ -90,9 +94,14 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 ### 零碎的
 
+- **中止後聊天室會卡死（已確認的 bug）**：工具執行期間插一句話、接著按停止，之後打的字
+  都不會再有回應，要打一句指令或重啟才恢復。原因是被丟棄的那一批沒有關掉
+  （`Inbox.drop` 只記編號，`open` 還指著它），後面的訊息全被併進一個永遠不會處理的批次。
+  修法是丟棄時一併關掉並清掉那些批次，補一個「插話 → 停止 → 再打字」的測試。
+
 - **撞到 `max_tokens` 是無聲的**：`maxTokens` 預設 16,000，而工具參數也算輸出，
   `write_file` 整份重寫大檔時很接近上限。API 回 `stop_reason: "max_tokens"`、
-  `StopReason.maxTokens` 也接得到，但 `Agent.runTurn` 從來不看：回應被攔腰剪斷照樣送出，
+  `StopReason.maxTokens` 也接得到，但 `TurnRunner.runSteps` 從來不看：回應被攔腰剪斷照樣送出，
   可能寫出半截的檔案。先做偵測並告知用戶（幾行）就好；調高 `maxTokens` 不會變貴；
   要開到 64K 以上才需要改成串流，那是跨四層的改動。**用戶說先不要做。**
 - **空回應沒寫進紀錄**：模型回空內容時只送訊息給用戶。TS 版會寫一則 assistant 訊息，
@@ -118,9 +127,9 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 - **user / assistant 必須嚴格交替**，而工具結果也算 user。所以緊接在工具結果之後的真實
   用戶訊息只能**併進那一則**，不能自己插在中間——插話之所以放在每一步開頭接走
-  （`takeWaiting`），就是因為那一刻上下文保證完整。
+  （`TurnRunner.takeWaiting`），就是因為那一刻上下文保證完整。
 - 連續的用戶訊息在記憶體裡合併成一則，資料庫分開存，讀回來時再合併（`SessionStore.repaired`）。
-- 一輪出錯時不丟棄整輪，用 `repairHistory` 把半截的工具呼叫補成「中斷」。
+- 一輪出錯時不丟棄整輪，用 `Conversations.repair` 把半截的工具呼叫補成「中斷」。
 - **紀錄裡有工具呼叫就一定要附工具定義**。`/rename` 的取名請求因此不帶對話本身，
   它是獨立於對話之外的一次性請求，問答都不寫進紀錄。
 - 快取斷點標在 system 和**最後兩則**用戶訊息：最後一則讓下次讀得到，倒數第二則確保這次
