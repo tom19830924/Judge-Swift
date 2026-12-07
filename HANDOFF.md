@@ -2,7 +2,7 @@
 
 給下一個接手的代理人／人類看的現況筆記。開發規範看 AGENT.md，專案說明看 README.md。
 
-更新時間：2026-12-07，對應 commit `fe8f259`（同一個代理人不能同時跑兩個：加上 pid 鎖）。
+更新時間：2026-12-07，對應 commit `a5f88b9`（指令改由 Telegram 的 entities 辨識）。
 
 ## 現在到哪了
 
@@ -18,34 +18,87 @@ Swift 版已經可以實際跑：Telegram 收訊息 → Anthropic 風格的模�
   推論期間回報進度（`TurnStatus`）。
 - 對話紀錄 `SessionStore`：一個聊天室多段對話，訊息即時寫入，讀回來會修復成 API 接受的形狀。
 - 指令：`/new`、`/resume`（按鈕或編號）、`/rename`、`/status`，啟動時註冊成 Telegram 的指令選單。
+  是不是指令由 Telegram 標的 `bot_command` entity 決定，不是自己看斜線。
 - 工具：讀檔、寫檔、改檔、跑指令、ask（Telegram inline 按鈕，只有還在等回答的那則有效；
   模型的說明和問句併成一則送出，回答後保留原文、接上結果）。
 - 停止：狀態訊息上的 [⏹ 停止] 按鈕停掉正在跑的那一輪（推論 + 正在執行的指令 +
-  同一步還沒輪到的工具 + 排隊中的訊息）。**沒有 `/stop` 指令**，見「這一輪」。
+  同一步還沒輪到的工具 + 排隊中的訊息）。**沒有 `/stop` 指令**，見「插話就是中斷」那一節。
   Ctrl+C 和 SIGTERM 也會先把正在跑的指令整串殺掉再退出。
 - 插話：推論期間傳訊息進去會在下一次請求之前併進上下文，不用等整輪做完；
   連打的訊息併成一批、只回一次。工具執行期間插話，狀態訊息會馬上回報「收到了」。
 - 佔用鎖：同一個代理人只能跑一個（`agents/<名稱>/judge.pid`），不同代理人照樣能並存。
 - log 以一輪推論為單位，含時間、步數、token 用量、工具名稱與摘要。
-- 測試 349 個全綠，lint 乾淨。
+- 測試 364 個全綠，lint 乾淨。
 
 ## 下一步
 
 **動手前先問用戶**（AGENT.md 的硬規則）。2026-12-07 對照程式碼確認過，路線圖沒有過時。
 建議的順序（用戶還沒選，`max_tokens` 那項他說先不要）：
 
-1. **一批很小但會真的出事的**：`/start` 和 `/help`、取名請求不標快取；
-   `max_tokens` 偵測（缺口第 9 項的 (a)）等用戶點頭再做。（pid 鎖已完成）
-2. **第 2 階段：上下文安全。** 路線圖自己標為優先度最高——現在完全沒有 token
+1. **第 2 階段：上下文安全。** 路線圖自己標為優先度最高——現在完全沒有 token
    控制，長對話必定會撞到，爆掉只會收到一行原始錯誤，而且只能 `/new`。
-3. **`ContentBlock` 的存檔格式**（缺口第 10 項）：趁資料庫還小、第 5 階段加 `prompts` 表之前做。
-4. 第 1 階段剩下的 system prompt 補段落、預設身分：要決定提示詞怎麼寫，適合跟用戶一起看。
+2. **`ContentBlock` 的存檔格式**（缺口第 10 項）：趁資料庫還小、第 5 階段加 `prompts` 表之前做。
+3. 第 1 階段剩下的 system prompt 補段落、預設身分：要決定提示詞怎麼寫，適合跟用戶一起看。
 
-第 3 階段還剩「空回應寫進紀錄」和「指令解析對齊」兩項，都很小，可以順手做掉。
+第 3 階段還剩「空回應寫進紀錄」一項，很小，可以順手做掉。
+`max_tokens` 偵測（缺口第 9 項的 (a)）等用戶點頭再做。
 
 ## 最後一步做了什麼
 
-### 這一輪：pid 鎖，同一個代理人不能同時跑兩個（最新）
+### 這一輪：指令交給 Telegram 認，取名請求不標快取（最新）
+
+兩個 commit：`f56ca04`（取名不標快取）、`a5f88b9`（指令改用 entities）。
+同一輪還討論掉一件事：**`/start` 和 `/help` 決定不做**，理由見下面。
+
+**取名請求不標快取。** `ModelRequest` 加 `cachePrompt`（預設 true），`SessionTitle`
+的取名請求設 false，`AnthropicModel` 把設定的總開關和這個旗標取 AND。
+
+TS 版的做法是在轉接器裡判斷 `request.tools.isEmpty`，用戶不接受——「沒帶工具」只是
+「一次性請求」的間接訊號，兩者沒有必然關係，之後做摘要、壓縮上下文很可能不帶工具
+卻需要快取。**判斷「是不是一次性」的只有發出請求的那一端**，所以旗標放在 `ModelRequest`，
+轉接器照做不猜。省下來的錢很少（一次約幾分錢），做這件事是為了把這個概念先定好。
+
+**指令改由 Telegram 的 `bot_command` entity 辨識。** 原本用「開頭是不是 `/`」判斷，
+那是在複製 Telegram 的規則，而且複製得不準。
+
+這一輪實測抓到的規則（用戶在 TG 上實際送、對照 getUpdates 的回應）：
+
+- Telegram 標 `bot_command` **只看格式**：斜線加 1 到 32 個 **ASCII 英數或底線**。
+  所以 `/test QQQ` 會被標（`offset 0, length 5`），即使 `test` 根本沒註冊過。
+- **中文不算指令**：`/你好 1234` 的 update 裡**整個 `entities` 欄位不存在**（不是空陣列），
+  所以欄位要宣告成 optional。這也代表**之後加指令時名稱不能取中文**。
+- **註冊指令選單跟標不標 entity 無關**。選單只影響打 `/` 時跳出的提示清單。
+- entity 只標**指令名**的範圍，參數不在裡面（`/rename Judge 開發進度` 的 length 是 7）。
+- `offset` / `length` 的單位是 **UTF-16 碼元**，所以切字串要走 `String.UTF16View`：
+  參數有 emoji 時用字元數會切錯位（🎉 佔兩個碼元）。
+
+改完之後的分工：**Telegram 判斷「這看起來是不是一句指令」，Judge 判斷「這個指令我認不認得」**。
+行為變化是 `/你好`、「看看 `/tmp` 裡有什麼」不再被攔下來回「不認識的指令」，會交給模型。
+
+**大小寫維持敏感**，用戶要的：`/New` 照樣回「不認識的指令：/New」。
+討論過轉小寫，但在輸入框打 `/` 會跳出選單，點選送出的一定是對的，手打大寫就是打錯。
+（注意 entity **不會**幫忙正規化，拿到的字串是原樣的 `/New`。）
+
+**按鈕的 payload 沒有 entity 可以靠**——entity 是 Telegram 替「用戶輸入」標的，
+callback_data 不經過它。但 payload 是程式自己組的（`/resume 2`），格式已知，
+所以 `TelegramChannel` 那一側自己認。這是刻意的不對稱，不是漏掉。
+
+**抽象層的顧慮討論過。** 一開始擔心「指令」是 Telegram 獨有的概念、放進 `Channel`
+會汙染抽象層。結論是不會：`Channel` 已經有 `setCommands`（啟動時註冊指令選單），
+指令本來就在抽象層裡，進來的方向補上 `IncomingMessage.command` 才對稱，
+`ControlAction` 是同樣的先例。
+
+**測試怎麼擺**：`TestSupport` 加 `IncomingMessage.typed(text:)`，用 Swift 重現一次
+Telegram 的標記規則，讓 `AgentTests` 寫起來跟以前一樣。真正的辨識邏輯由
+`TelegramTypesTests` 負責，素材是實際收到過的 update JSON。
+
+**`/start` 和 `/help` 決定不做。** 原本是第 1 階段的項目，這一輪討論掉了：
+`/start` 的價值在「陌生人第一次打開 bot」，但 Judge 有白名單、只有用戶自己會用；
+`/help` 更可疑——指令選單已經註冊到 Telegram，打 `/` 就列出全部指令加說明，
+再做一個 `/help` 等於印第二份同樣的東西（TS 版需要它是因為那時還沒註冊選單）。
+等真的撞到再加。
+
+### 上一輪：pid 鎖，同一個代理人不能同時跑兩個
 
 兩個 commit：`c1d8027`（開發規範：動手前一定要用 ask 工具問過）、`fe8f259`（pid 鎖）。
 
@@ -208,7 +261,7 @@ Hermes 的 `terminal_backends/local.py` 把這件事做得最完整，抄了三�
   那些子孫就漏掉了。Hermes 在同一個情況下也是放棄送訊號、改用快照補刀，
   所以要補就是補那段掃描。
 
-### 這一輪之前：逐行比對 TS 版（只改文件）
+### 更早：逐行比對 TS 版（只改文件）
 
 之前的路線圖是看文件和印象整理的，這次把 TS 版的 `agent.ts`、`tools.ts`、`store.ts`、
 `profile.ts`、`context.ts`、`memory.ts`、`main.ts`、`prompt.ts`、`models.ts`、`setup.ts`、
@@ -408,6 +461,8 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 - `ChoiceButton` 分成 label（顯示）和 payload（按下去送出的文字）。
   callback_data 上限 64 bytes，所以 ask 的選項最多中文約 21 字；
   清單類按鈕顯示完整標題、送出的是 `/resume 2`。
+- **指令名只能是 ASCII 英數和底線，1 到 32 個字元**，這是 Telegram 標 `bot_command`
+  的規則，所以之後加指令不能取中文名。判斷是不是指令就看它標了沒，不要自己解析。
 
 ## 跟 TS 版的差異
 
@@ -423,21 +478,22 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 - **停止是按鈕不是指令**：TS 版有 `/stop`；Swift 版拿掉了，改成狀態訊息上的 [⏹ 停止]，
   打字一律當插話。理由見「這一輪：插話就是中斷，停止改成按鈕」。
 - **ask 的說明和問句併成一則**：TS 版沒有把模型的說明帶給用戶（見「ask 的說明和問題併成一則」）。
+- **指令由 Telegram 的 entity 認**：TS 版用 regex 自己解析、剝 `@botname`、轉小寫；
+  Swift 版只信 `bot_command` entity，大小寫敏感。理由見「這一輪」。
+- **沒有 `/start` 和 `/help`**：刻意不做，理由見「這一輪」。
 - **按鈕的 callback_data**：TS 版帶索引、選項文字留在記憶體；Swift 版直接把 payload 當
   callback_data，所以重啟後舊按鈕照樣能用、程式不用存狀態。代價見下面第 6 項。
 
 ### 零碎但真實的缺口（HANDOFF 之前沒記到）
 
-1. **取名請求白付快取寫入費**。TS 版在「沒帶工具的一次性請求」時不標 `cache_control`；
-   Swift 的 `AnthropicModel` 一律標。`/rename` 送的是整段逐字稿，等於每次付一次快取寫入
-   卻永遠不會再讀到。修法：`AnthropicModel.complete` 在 `request.tools.isEmpty` 時
-   把 `promptCache` 當成關閉。一行判斷。
-2. **沒有 `/start` 和 `/help`**。Telegram 新對話的第一顆按鈕就是 `/start`，
-   目前會回「不認識的指令」，第一印象很差。TS 版兩個都回指令說明（`helpText()`）。
-   `Agent.commands` 已經是單一事實來源，說明可以直接從它生出來。
-3. **指令解析比 TS 版弱**。Swift 只用空白切、大小寫敏感；TS 用 regex
-   `^\/([A-Za-z0-9_]+)(?:@\S+)?(?:\s+([\s\S]*))?$`，會去掉群組裡的 `@botname`、轉小寫。
-   影響小（私訊不會帶 @），但 `/New` 現在會失敗。
+1. ~~**取名請求白付快取寫入費**~~。已完成（`f56ca04`），做法跟 TS 版不同：
+   旗標放在 `ModelRequest.cachePrompt`，不讓轉接器從 `tools.isEmpty` 去猜。
+2. ~~**沒有 `/start` 和 `/help`**~~。**決定不做**（2026-12-07）：Judge 有白名單、
+   只有用戶自己會用，`/start` 的第一印象問題不存在；指令選單已經註冊到 Telegram，
+   打 `/` 就列得出全部指令加說明，`/help` 等於印第二份。
+3. ~~**指令解析比 TS 版弱**~~。已處理（`a5f88b9`），但方向跟 TS 版相反：
+   不自己解析，改信 Telegram 標的 `bot_command` entity；大小寫**刻意**維持敏感，
+   `/New` 就是打錯。`@botname` 沒處理（私訊用不到）。
 4. **IDENTITY.md 不存在時沒有預設身分**。TS 版的 `ensureIdentity` 會寫入一份
    `## 身份 / ## 人格 / ## 規則` 的骨架，之後在對話裡請它自己改；
    Swift 版讀不到就整段略過，代理人等於沒有身分。
@@ -488,9 +544,9 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 | 項目 | 說明 | TS 版參考 |
 | --- | --- | --- |
 | system prompt 補段落 | 目前只有「身分」和「回覆」兩段，少了「## 工具」（講工作目錄在哪、指令沒有 stdin、要用 ask 給按鈕）和「## 關於 IDENTITY.md」（講用戶要改人格時該改哪個檔）。代理人現在不知道自己的工作目錄和 IDENTITY.md 路徑。 | `src/prompt.ts` |
-| `/start`、`/help` | Telegram 新對話的第一顆按鈕就是 `/start`，現在會回「不認識的指令」。說明從 `Agent.commands` 生出來，不要再維護第二份。 | `src/agent.ts` 的 `helpText` |
+| ~~`/start`、`/help`~~ | **決定不做**：有白名單、只有用戶自己會用；指令選單已註冊，打 `/` 就列得出說明。 | — |
 | 預設身分 | IDENTITY.md 不存在或空的時候寫入骨架（`## 身份 / ## 人格 / ## 規則`），之後在對話裡請它自己改。現在是整段沒有身分。 | `src/profile.ts` 的 `ensureIdentity` |
-| 取名請求不標快取 | `request.tools` 是空的時候不要標 `cache_control`：那是一次性請求，標了只白付寫入費。一行判斷。 | `src/providers/anthropic-messages.ts` |
+| ~~取名請求不標快取~~ | 已完成（`ModelRequest.cachePrompt`）。 | — |
 | ~~pid 鎖~~ | 已完成（`PIDLock`）。 | — |
 | ~~指令選單註冊~~ | 已完成（`Agent.commands` + `Channel.setCommands`）。 | — |
 
@@ -522,7 +578,7 @@ Swift 版根本不認得的指令，按下去只會回「不認識的指令」�
 | ~~新訊息中止重推~~ | 已完成（`41cab12`）。 | — |
 | ~~訊息批次合併~~ | 已完成（`4b7e175`）。 | — |
 | 空回應寫進紀錄 | 模型回空內容時，TS 版把說明當 assistant 訊息寫進紀錄，維持 user / assistant 交替，否則下一則訊息會併進同一個 user turn，對同一個被婉拒的請求一直重試。順便辨識 `stop_reason: refusal`。 | `src/agent.ts` 的 `emptyResponseNote` |
-| 指令解析對齊 | 用 regex 解析：去掉群組裡的 `@botname`、名稱轉小寫。現在 `/New` 會失敗。 | `src/agent.ts` 的 `parseCommand` |
+| ~~指令解析對齊~~ | 已處理（`a5f88b9`），改信 Telegram 的 `bot_command` entity，大小寫刻意維持敏感。 | — |
 | ~~heartbeat~~ | 已完成，而且比 TS 版多了步數（`TurnStatus`）。 | — |
 
 這階段需要 `Tool.run` 能被取消——那套現在已經接好、也有測試護著（`/stop` 那三個
