@@ -6,7 +6,7 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-07 收工。工作區有還沒 commit 的改動，先看下面「進行中」。
+更新時間：2026-12-07 收工，對應 4de7094（設定結構化、推理專屬資料拆表）。
 
 ## 進行中：多模型 db 相容
 
@@ -15,27 +15,24 @@
 
 ### 現況
 
-- 工作區有兩批改動，**都還沒 commit**。build、test（432 個）、lint 都過：
+- 已提交 4de7094，build、test（432 個）、lint 都過：
   1. **設定改成結構**：`Settings` 變成 `[String: JSONValue]`，各服務商解成自己的結構；
      `thinking` 是 `true` / `false`、新增 `effort`；拿掉 `budget_tokens`（Opus 5 會 400）；
-     config.json 有清單外的 key 就報錯。順帶修掉一個舊 bug：`resolve()` 以前會丟掉清單外的 key，
-     所以 `thinking`、`promptCache` 其實從來沒生效。
+     config.json 有清單外的 key 就報錯。
   2. **推理專屬資料拆表**：`Reasoning` 只剩 `id` + `text`，簽章改放 `BlockExtra`，存在新的
-     `block_extras` 表；標記改用 config 的 provider id（以前寫死 `"anthropic"`，
-     anthropic 和 mixroute 分不出來）。
-- 這兩批是**沒有先用 ask 問過就改的**（違反 AGENT.md），用戶要能看過再決定留不留、怎麼拆 commit。
+     `block_extras` 表；標記用 config 的 provider id。
+- 還沒在實機上跑過，只有單元測試。
 - `judge-dev` 的 `judge.db` 全是舊格式（`{"text":{"_0":…}}`，3ca8005 之後讀不回來）。
   用戶已決定重建，不做遷移：停掉正在跑的程序、刪掉 `judge.db*`、用新版重啟。
 - `judge-dev/config.json` 已經是新格式（`"thinking": true`、`"effort": "high"`），用新程式解析過。
 
 ### 下一步（依序，每一步動手前都先 ask）
 
-1. 給用戶看 diff，commit 上面兩批。
-2. 重建 db 後實機跑一輪：`block_extras` 有寫入、推理有送回（log 有推理摘要）。
-3. 實際切換一次模型（同 provider 換 model），確認推理不送、對話接得上。目前只有單元測試。
-4. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
+1. 重建 db 後實機跑一輪：`block_extras` 有寫入、推理有送回（log 有推理摘要）。
+2. 實際切換一次模型（同 provider 換 model），確認推理不送、對話接得上。
+3. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
    要給用戶看得懂的訊息；mixroute 模型名稱打錯回 503（`code: model_not_found`），會被重試 3 次。
-5. `redacted_thinking`、OpenAI /responses 轉接器（見「推理內容」）。
+4. `redacted_thinking`、OpenAI /responses 轉接器（見「推理內容」）。
 
 ### mixroute 跟官方規格的差異
 
