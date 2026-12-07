@@ -34,6 +34,72 @@ swift run judge <代理人名稱>
 
 `maxSteps` 是一則訊息最多做幾輪推論（每輪可以呼叫工具），可以不寫，預設 30。
 
+## 本機安裝（Homebrew）
+
+開發期間用一個只在本機的 tap，讓 brew 從這個 repo 編 release 版，
+裝好後在任何資料夾都能直接打 `judge <代理人名稱>`。
+
+這個 tap 跟正式 release 用的 `tom19830924/tap` 無關，不會 push 到任何地方。
+
+### 第一次設定
+
+1. 建本機 tap：
+
+   ```
+   brew tap-new tom/local --no-git
+   ```
+
+2. 新增 formula，位置在
+   `/opt/homebrew/Library/Taps/tom/homebrew-local/Formula/judge.rb`：
+
+   ```ruby
+   class Judge < Formula
+     desc "Judge agent (Swift, local dev build)"
+     homepage "file:///Users/tom/workspace/Judge-Swift"
+     head "file:///Users/tom/workspace/Judge-Swift", using: :git, branch: "main"
+
+     depends_on macos: :sequoia
+
+     def install
+       system "swift", "build", "--disable-sandbox", "-c", "release", "--product", "judge"
+       bin.install ".build/release/judge"
+     end
+   end
+   ```
+
+   - `head` — 原始碼來源：這個 repo 的 `main` 分支
+   - `--disable-sandbox` — brew 和 SwiftPM 各有一層 sandbox，兩層會衝突，所以關掉 SwiftPM 的
+   - `bin.install` — 把編好的執行檔交給 brew 管理
+
+3. 安裝：
+
+   ```
+   brew install --HEAD tom/local/judge
+   ```
+
+   brew 會把 `main` clone 到暫存目錄、編譯、把執行檔放進
+   `/opt/homebrew/Cellar/judge/HEAD-<commit>/bin/`，
+   再連到 `/opt/homebrew/bin/judge`。專案自己的 `.build` 不受影響。
+
+### 更新
+
+brew 只看得到 **已經 commit 到 `main`** 的內容，沒 commit 的改動不會被編進去。
+
+```
+brew upgrade --fetch-HEAD judge   # 有新 commit 時，拿最新的重編
+brew reinstall judge              # 沒有新 commit 但想強制重編
+brew info judge                   # 看目前裝的是哪個 commit（HEAD- 後面那串）
+```
+
+換版時是整個換掉檔案，正在執行的舊 judge 不受影響，重啟後才會用到新版。
+
+### 移除
+
+```
+brew uninstall judge
+brew untap tom/local
+```
+
 ## 指令
 
 - `/new` — 開新的一段對話，舊的留著
