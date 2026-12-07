@@ -39,6 +39,8 @@ public actor SessionStore {
     let database: Database
     /// 產生 ID 時用的時間來源，測試可以固定住
     let now: @Sendable () -> Date
+    /// 只在讀不回紀錄時用。少一則訊息會讓整段對話送不出去，不能默默發生。
+    let logger: Logger
 
     static let schema = """
         CREATE TABLE IF NOT EXISTS sessions (
@@ -63,9 +65,12 @@ public actor SessionStore {
         CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, id);
         """
 
-    public init(path: String, now: @escaping @Sendable () -> Date = Date.init) async throws {
+    public init(
+        path: String, logger: Logger = .silent, now: @escaping @Sendable () -> Date = Date.init
+    ) async throws {
         self.database = try Database(path: path)
         self.now = now
+        self.logger = logger
         // WAL 讓讀寫不互相擋；foreign_keys 預設是關的，要自己開
         try await database.execute("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         try await database.execute(Self.schema)
@@ -157,8 +162,19 @@ public actor SessionStore {
     /// 讀回一段對話的所有訊息，並修復成 API 接受的形狀
     public func messages(of sessionID: String) async throws -> [Message] {
         let rows = try await database.query(
-            "SELECT role, content FROM messages WHERE session_id = ? ORDER BY id", [.text(sessionID)])
-        let messages = rows.compactMap(Self.message)
+            "SELECT id, role, content FROM messages WHERE session_id = ? ORDER BY id", [.text(sessionID)])
+        var messages: [Message] = []
+        for row in rows {
+            if let message = Self.message(row) {
+                messages.append(message)
+                continue
+            }
+            // 解不開通常代表格式換過或資料壞了。少掉的若是工具呼叫，
+            // 後面的工具結果就會變成孤兒，整段對話送出去會被 API 拒絕——
+            // 孤兒在 repaired 會被清掉，但「為什麼少了一則」只有這裡講得出來。
+            logger.log(
+                tag: "store", "對話 \(sessionID) 的第 \(row.int("id") ?? -1) 則訊息解不開，略過")
+        }
         return Self.repaired(messages)
     }
 
@@ -215,17 +231,13 @@ public actor SessionStore {
     }
 
     /// 讓讀回來的對話符合 Messages API 的規則：
-    /// - 連續的用戶訊息合併成一則（記憶體裡本來就是合併的，資料庫是分開存的）
+    /// - 沒有對應呼叫的工具結果（孤兒）要丟掉
+    /// - 連續的同一角色合併成一則（記憶體裡本來就是合併的，資料庫是分開存的）
     /// - 工具呼叫一定要有對應的結果（跑到一半當機就會缺），缺的補上「中斷」
+    ///
+    /// 順序不能換：孤兒要先清掉，清完可能空掉一則訊息，角色才會需要重新合併。
     static func repaired(_ messages: [Message]) -> [Message] {
-        var result: [Message] = []
-        for message in messages {
-            if message.role == .user, result.last?.role == .user {
-                result[result.count - 1].content += message.content
-            } else {
-                result.append(message)
-            }
-        }
+        var result = merged(withoutOrphanResults(messages))
 
         var index = 0
         while index < result.count {
@@ -253,4 +265,39 @@ public actor SessionStore {
 
     /// 補給缺少結果的工具呼叫，模型才知道那一步沒做完
     static let interruptedNote = "（執行中斷，沒有結果）"
+
+    /// 丟掉沒有對應呼叫的工具結果。
+    ///
+    /// 前一則 assistant 解不開被略過時，它的結果就成了孤兒，送出去 API 會整個請求拒絕。
+    /// 只認「緊鄰的前一則 assistant」發出的呼叫：Messages API 本來就要求結果要緊接在呼叫之後。
+    /// 清完變成空的訊息也要丟，空 content 一樣會被拒絕。
+    static func withoutOrphanResults(_ messages: [Message]) -> [Message] {
+        var result: [Message] = []
+        for message in messages {
+            guard message.role == .user else {
+                result.append(message)
+                continue
+            }
+            let callIDs = Set(result.last?.toolCalls.map(\.id) ?? [])
+            let kept = message.content.filter { block in
+                if case .toolResult(let value) = block { return callIDs.contains(value.callID) }
+                return true
+            }
+            if !kept.isEmpty { result.append(Message(role: .user, content: kept)) }
+        }
+        return result
+    }
+
+    /// 連續的同一角色合併成一則，維持用戶與模型交替
+    static func merged(_ messages: [Message]) -> [Message] {
+        var result: [Message] = []
+        for message in messages {
+            if result.last?.role == message.role {
+                result[result.count - 1].content += message.content
+            } else {
+                result.append(message)
+            }
+        }
+        return result
+    }
 }

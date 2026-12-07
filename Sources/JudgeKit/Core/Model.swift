@@ -2,10 +2,75 @@ import Foundation
 import Foundry
 
 /// 訊息裡的一塊內容。有了工具之後，一則訊息可能同時有文字和工具呼叫，所以用 block 陣列表示。
-public enum ContentBlock: Sendable, Hashable, Codable {
+///
+/// 編碼格式是自己寫的，不用編譯器合成的那套。合成出來的是 `{"text":{"_0":"…"}}`，
+/// `_0` 是 associated value 的位置代號，改個參數標籤或多加一個欄位就換一個名字，
+/// 資料庫裡的舊紀錄立刻解不開。這裡改成每塊都帶 `type` 標籤、欄位名自己定，
+/// 格式從此與 enum 的寫法脫鉤。
+public enum ContentBlock: Sendable, Hashable {
     case text(String)
     case toolCall(ToolCall)
     case toolResult(ToolResult)
+}
+
+extension ContentBlock: Codable {
+    /// 每一塊的 `type` 值。用 snake_case，跟各家服務商的習慣一致。
+    enum Kind: String, Codable {
+        case text
+        case toolCall = "tool_call"
+        case toolResult = "tool_result"
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case text
+        case id
+        case name
+        case input
+        case callID = "call_id"
+        case content
+        case isError = "is_error"
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try container.encode(Kind.text, forKey: .type)
+            try container.encode(text, forKey: .text)
+        case .toolCall(let call):
+            try container.encode(Kind.toolCall, forKey: .type)
+            try container.encode(call.id, forKey: .id)
+            try container.encode(call.name, forKey: .name)
+            try container.encode(call.input, forKey: .input)
+        case .toolResult(let result):
+            try container.encode(Kind.toolResult, forKey: .type)
+            try container.encode(result.callID, forKey: .callID)
+            try container.encode(result.content, forKey: .content)
+            try container.encode(result.isError, forKey: .isError)
+        }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(Kind.self, forKey: .type) {
+        case .text:
+            self = .text(try container.decode(String.self, forKey: .text))
+        case .toolCall:
+            self = .toolCall(
+                ToolCall(
+                    id: try container.decode(String.self, forKey: .id),
+                    name: try container.decode(String.self, forKey: .name),
+                    // 沒有參數的工具呼叫可以整個省略 input
+                    input: try container.decodeIfPresent([String: JSONValue].self, forKey: .input) ?? [:]))
+        case .toolResult:
+            self = .toolResult(
+                ToolResult(
+                    callID: try container.decode(String.self, forKey: .callID),
+                    content: try container.decode(String.self, forKey: .content),
+                    isError: try container.decodeIfPresent(Bool.self, forKey: .isError) ?? false))
+        }
+    }
 }
 
 /// 模型要求執行的一次工具呼叫。id 由模型給，用來把結果配回去。

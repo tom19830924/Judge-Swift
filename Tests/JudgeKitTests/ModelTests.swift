@@ -48,6 +48,46 @@ struct MessageTests {
         #expect(try JSONDecoder().decode([Message].self, from: data) == messages)
     }
 
+    @Test("內容塊存成帶 type 標籤的格式，不是編譯器合成的 _0")
+    func encodesTaggedBlocks() throws {
+        let blocks: [ContentBlock] = [
+            .text("嗨"),
+            .toolCall(ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"])),
+            .toolResult(ToolResult(callID: "c1", content: "內容", isError: true)),
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let json = String(decoding: try encoder.encode(blocks), as: UTF8.self)
+        #expect(
+            json == """
+                [{"text":"嗨","type":"text"},\
+                {"id":"c1","input":{"path":"a.txt"},"name":"read_file","type":"tool_call"},\
+                {"call_id":"c1","content":"內容","is_error":true,"type":"tool_result"}]
+                """)
+    }
+
+    @Test("可省略的欄位缺了也解得開")
+    func decodesWithOptionalFieldsMissing() throws {
+        let json = """
+            [{"type":"tool_call","id":"c1","name":"t"},\
+            {"type":"tool_result","call_id":"c1","content":"好"}]
+            """
+        let blocks = try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8))
+        #expect(
+            blocks == [
+                .toolCall(ToolCall(id: "c1", name: "t")),
+                .toolResult(ToolResult(callID: "c1", content: "好")),
+            ])
+    }
+
+    @Test("認不得的 type 會解不開，不會默默當成別的東西")
+    func rejectsUnknownType() {
+        let json = #"[{"type":"thinking","text":"…"}]"#
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8))
+        }
+    }
+
     @Test("用文字建的回應，空字串不會變成空的文字塊")
     func buildsResponseFromText() {
         #expect(ModelResponse(text: "", stopReason: .end).content.isEmpty)

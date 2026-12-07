@@ -162,6 +162,59 @@ struct SessionStoreTests {
         #expect(ids == ["c1", "c2"])
     }
 
+    @Test("沒有對應呼叫的工具結果會被丟掉")
+    func dropsOrphanToolResults() throws {
+        let messages: [Message] = [
+            .user("做事"),
+            // 前一則 assistant 解不開被略過時，剩下的結果就成了孤兒
+            .toolResults([ToolResult(callID: "c1", content: "內容")]),
+            .assistant("好了"),
+        ]
+        let repaired = SessionStore.repaired(messages)
+        #expect(repaired.count == 2)
+        #expect(repaired[0].text == "做事")
+        #expect(repaired[1].text == "好了")
+    }
+
+    @Test("同一則裡孤兒的丟掉，對得上的留著")
+    func keepsMatchedResultsAmongOrphans() throws {
+        let messages: [Message] = [
+            .user("做事"),
+            Message(role: .assistant, content: [.toolCall(ToolCall(id: "c1", name: "t"))]),
+            .toolResults([
+                ToolResult(callID: "c1", content: "對得上"), ToolResult(callID: "x9", content: "孤兒"),
+            ]),
+        ]
+        let repaired = SessionStore.repaired(messages)
+        let ids = repaired[2].content.compactMap { block -> String? in
+            if case .toolResult(let result) = block { return result.callID }
+            return nil
+        }
+        #expect(ids == ["c1"])
+    }
+
+    @Test("孤兒清光後剩下空訊息，不會留下空的一則")
+    func dropsEmptiedMessages() throws {
+        let messages: [Message] = [.user("做事"), .toolResults([ToolResult(callID: "c1", content: "孤兒")])]
+        #expect(SessionStore.repaired(messages).count == 1)
+    }
+
+    @Test("解不開的訊息會記 log，不會默默消失")
+    func logsUndecodableMessages() async throws {
+        let collector = LogCollector()
+        let store = try await SessionStore(path: ":memory:", logger: collector.logger())
+        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        try await store.append(.user("嗨"), to: info.id)
+        // 直接塞一筆舊格式（編譯器合成的 `_0`）進去，模擬格式換過之後讀到的舊紀錄
+        try await store.database.run(
+            "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            [.text(info.id), .text("user"), .text(#"[{"text":{"_0":"舊格式"}}]"#), .text("2026-01-01")])
+
+        let messages = try await store.messages(of: info.id)
+        #expect(messages.map(\.text) == ["嗨"])
+        #expect(collector.lines.contains { $0.contains("解不開") })
+    }
+
     @Test("ID 看得出開始的時間")
     func idEncodesTime() throws {
         var parts = DateComponents()

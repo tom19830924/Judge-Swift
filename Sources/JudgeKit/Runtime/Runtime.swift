@@ -83,7 +83,7 @@ public enum Runtime {
         let channelName = channelKind.displayName
         // 機密不傳給子程序：指令跑起來的程式看不到 API key 和 bot token
         let secretKeys = (provider.fields + channelKind.fields).filter(\.secret).map(\.key)
-        let store = try await SessionStore(path: paths.db)
+        let store = try await SessionStore(path: paths.db, logger: logger)
         let commands = ShellProcessRegistry()
         let agent = Agent(
             model: model,

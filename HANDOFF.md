@@ -6,7 +6,7 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-07，對應 Agent 重構完成的那個 commit。
+更新時間：2026-12-07，對應換掉存檔格式的那個 commit。
 
 ## 現在到哪了
 
@@ -47,16 +47,23 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 做完這段才適合考慮壓縮或摘要。
 
-### 存檔格式
+### 推理內容（thinking / reasoning）
 
-`ContentBlock` 的 JSON 綁在 Swift 的自動編碼上，存的是 `[{"text":{"_0":"…"}}]`，
-改了 enum 的寫法舊資料就解不開。而 `SessionStore.message(_:)` 解不開時**默默略過**，
-少掉的若是 toolCall，後面的 toolResult 就對不上，送出去會被 API 拒絕。
+存檔格式本身已經換成自己寫的 tagged JSON（見下面「不看就會改錯的」），地基好了，
+但推理內容還是存不下：
 
-修法：自己寫 Codable 用穩定的 `{"type":"text",…}`，讀的時候新舊都認，解不開至少記 log。
-之後要存推理內容（thinking 的簽章）或接 OpenAI / Grok 都建立在這之上——
-現在的格式存不下任何一家的推理狀態，連 Anthropic 開 extended thinking 都會卡。
-**趁資料庫還小、加 `prompts` 表之前做。**
+- Core 的 `ContentBlock` 沒有對應的 case，`AnthropicModel.contentBlock(from:)` 讀到就丟掉，
+  所以現在開不了 extended thinking。
+- Anthropic 的規則：開啟後 assistant 回的 `thinking` block 帶一段 `signature`，
+  **還在工具迴圈中的那一輪**必須原樣帶回，否則 400。已經結束的輪次可以不帶，
+  所以它的保存期限只有一輪。
+- 討論過的方向：通用的 case 裡放「看得見的推理文字 + `provider` 標記 + 一包不透明的 `state`」，
+  組請求時 `provider` 跟當下服務商不符就整塊濾掉，換 gateway 才不會被簽章卡死。
+  或者另開一張 `message_extras` 表，把服務商專屬的東西隔離在 `messages` 之外。
+  **兩個都還沒定案**，等真的要開 extended thinking 時再決定——tagged 格式兩種都接得上。
+- 請求端還要加 `thinking: {type, budget_tokens}` 參數（`AnthropicRequest` 現在沒有）。
+- 用戶的硬需求：之後會換 gateway / 換模型（OpenAI、Grok、Gemini），
+  通用的部分一定要能跨服務商共用，專屬的東西要標明來源、濾得掉。
 
 ### system prompt 與身分
 
@@ -176,6 +183,15 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 ### 其他
 
+- `ContentBlock` 的 Codable 是**自己寫的**，不要改回編譯器合成。合成出來的是
+  `{"text":{"_0":"…"}}`，`_0` 是 associated value 的位置代號，改個參數標籤就換名字，
+  資料庫裡的舊紀錄立刻解不開。現在是 `{"type":"text",…}`，欄位名自己定，與 enum 寫法脫鉤。
+  **沒有舊格式相容**：換格式那次用戶直接砍了 judge.db。
+- `SessionStore.repaired` 做三件事，順序不能換：先丟孤兒工具結果（沒有對應呼叫的結果，
+  以及清空後變成空殼的訊息）、再合併連續同角色、最後補缺少結果的工具呼叫。
+  孤兒要先清，因為清完可能空掉一則訊息，角色才會需要重新合併。
+- 訊息解不開時會記 log（`SessionStore` 收一個 `Logger`）。少一則訊息會讓後面的工具結果
+  變孤兒、整段對話送不出去，不能默默發生。
 - `SQLiteKit` 用系統內建的 libsqlite3。連線指標放在獨立的 `Connection` class，
   因為 actor 的 deinit 不能碰隔離狀態；`transaction` 收敘述陣列而不是閉包，
   避免呼叫端的程式跨進 actor 讓交易涵蓋到別人的敘述。
