@@ -16,9 +16,11 @@ public struct AnthropicModel: ModelClient {
     }
 
     public func complete(_ request: ModelRequest) async throws -> ModelResponse {
+        // 設定關掉、或這次請求本身不值得快取，兩者任一成立就不標斷點
+        let cache = promptCache && request.cachePrompt
         let wire = client.makeRequest(
-            system: Self.systemBlocks(request.system, promptCache: promptCache),
-            messages: Self.messages(request.messages, promptCache: promptCache),
+            system: Self.systemBlocks(request.system, promptCache: cache),
+            messages: Self.messages(request.messages, promptCache: cache),
             tools: request.tools.map(Self.tool),
         )
         do {

@@ -53,6 +53,12 @@ struct MessageTests {
         #expect(ModelResponse(text: "", stopReason: .end).content.isEmpty)
         #expect(ModelResponse(text: "嗨", stopReason: .end).text == "嗨")
     }
+
+    @Test("請求預設要快取，一次性的請求才自己關掉")
+    func cachePromptDefaultsOn() {
+        #expect(ModelRequest(system: "S", messages: []).cachePrompt)
+        #expect(!ModelRequest(system: "S", messages: [], cachePrompt: false).cachePrompt)
+    }
 }
 
 @Suite("用量文字")

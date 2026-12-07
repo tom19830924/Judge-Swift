@@ -48,6 +48,11 @@ struct SessionTitleTests {
         #expect(request.messages[0].text.contains("用戶：甲"))
     }
 
+    @Test("取名是一次性請求，不標快取")
+    func requestSkipsCache() {
+        #expect(!SessionTitle.request(for: [.user("甲")]).cachePrompt)
+    }
+
     @Test("模型回覆去掉引號和句號，只留第一行")
     func cleansReply() {
         #expect(SessionTitle.cleaned("「重構計畫」。") == "重構計畫")

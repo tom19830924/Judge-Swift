@@ -84,6 +84,16 @@ struct AnthropicModelTests {
         #expect(AnthropicModel.systemBlocks("S", promptCache: false)[0].cacheControl == nil)
     }
 
+    @Test("請求說不要快取時，即使設定開著也不標斷點")
+    func honorsRequestCacheFlag() async throws {
+        let transport = FakeTransport(json: successBody)
+        _ = try await makeModel(transport).complete(
+            ModelRequest(system: "S", messages: [.user("嗨")], cachePrompt: false))
+        let sent = try await transport.requestBody(0)
+        #expect(sent["system"]?.arrayValue?.first?["cache_control"] == nil)
+        #expect(sent["messages"]?.arrayValue?.first?["content"]?.arrayValue?.first?["cache_control"] == nil)
+    }
+
     @Test("角色會對應過去")
     func mapsRoles() {
         let wire = AnthropicModel.messages([.user("一"), .assistant("二")], promptCache: false)

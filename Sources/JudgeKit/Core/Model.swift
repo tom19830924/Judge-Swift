@@ -117,11 +117,20 @@ public struct ModelRequest: Sendable {
     public var messages: [Message]
     /// 這次允許模型使用的工具。空的就是不給工具。
     public var tools: [ToolSpec]
+    /// 這次的內容值不值得寫進 prompt cache。
+    ///
+    /// 對話本身要（下一步會再送一次同樣的前綴），但旁路的一次性請求不要——
+    /// 例如取名：問答都不寫進對話紀錄，寫進去的快取永遠不會被讀到，卻要付寫入的溢價。
+    /// 判斷「是不是一次性」的只有發出請求的那一端，服務商的轉接器不該自己猜。
+    public var cachePrompt: Bool
 
-    public init(system: String, messages: [Message], tools: [ToolSpec] = []) {
+    public init(
+        system: String, messages: [Message], tools: [ToolSpec] = [], cachePrompt: Bool = true,
+    ) {
         self.system = system
         self.messages = messages
         self.tools = tools
+        self.cachePrompt = cachePrompt
     }
 }
 

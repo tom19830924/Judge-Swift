@@ -25,10 +25,13 @@ enum SessionTitle {
     /// 請模型取名的請求。刻意不帶對話本身、也不帶工具定義：
     /// Messages API 規定紀錄裡有工具呼叫就一定要附工具定義，而取名這次不該讓模型動工具。
     /// 這個請求和它的回覆都不寫進對話紀錄，否則之後每一輪都要重送這段問答。
+    ///
+    /// 也不標快取：逐字稿動輒上萬 token，寫進去卻永遠不會再讀到（下次取名時逐字稿又變長了）。
     static func request(for history: [Message]) -> ModelRequest {
         ModelRequest(
             system: instruction,
-            messages: [.user("幫這段對話取名稱：\n\n\(transcript(of: history))")])
+            messages: [.user("幫這段對話取名稱：\n\n\(transcript(of: history))")],
+            cachePrompt: false)
     }
 
     /// 把對話壓成純文字逐字稿。工具呼叫和結果不帶，取名只需要雙方講過的話。
