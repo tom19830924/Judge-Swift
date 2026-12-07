@@ -132,6 +132,17 @@ struct TurnStatusTests {
         #expect(TurnStatus.elapsedText(.seconds(185)) == "經過 185 秒")
     }
 
+    @Test("有插話在等時多一行回報收到了，沒有就不顯示")
+    func showsWaitingInterjections() async throws {
+        let status = makeStatus(channel: FakeChannel())
+        await status.record(step: 2)
+        #expect(await status.text(elapsed: .seconds(5), waiting: 0) == "⏳ 步驟 2 · 經過 5 秒")
+        #expect(
+            await status.text(elapsed: .seconds(5), waiting: 2)
+                == "⏳ 步驟 2 · 經過 5 秒\n📝 收到 2 則補充，下一步會看到")
+        await status.finish()
+    }
+
     @Test("還沒過一秒就改講「開始」，之後才換成經過時間")
     func omitsZeroSeconds() async throws {
         let status = makeStatus(channel: FakeChannel())

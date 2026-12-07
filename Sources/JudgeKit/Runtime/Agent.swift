@@ -130,16 +130,27 @@ public actor Agent {
         }
         // 模型還在想的話就中止它：這一輪已經問出去的東西看不到這句話，
         // 讓它作廢，由帶著新訊息的那一輪重新問一次，用戶只會收到一次回覆
+        let wasThinking = thinking[chatID] != nil
         thinking[chatID]?.cancel()
         // 已經有一批在等就併進去：連打的訊息一起推論、只回一次，
         // 而且正在跑的那一輪會在下一步開頭把它們接走
         if let open = openBatch[chatID] {
             pending[open, default: []].append(text)
-            return
+        } else {
+            openBatch[chatID] = id
+            pending[id] = [text]
+            enqueue(chatID: chatID, id: id) { await $0.processBatch(chatID: chatID, batchID: id) }
         }
-        openBatch[chatID] = id
-        pending[id] = [text]
-        enqueue(chatID: chatID, id: id) { await $0.processBatch(chatID: chatID, batchID: id) }
+        // 工具正在跑的話，這句要等它跑完才會被看到，可能要好一陣子，
+        // 先在狀態訊息上回報收到了。中止重問的那條路不用：馬上就會重新推論。
+        if !wasThinking, let status = running[chatID]?.status {
+            Task { await status.refreshNow() }
+        }
+    }
+
+    /// 還在等著併進這一輪的插話有幾則，狀態訊息用來回報「收到了」
+    func waitingCount(chatID: String) -> Int {
+        openBatch[chatID].flatMap { pending[$0]?.count } ?? 0
     }
 
     /// 排進該聊天室的佇列，接在前一件工作後面
@@ -215,7 +226,8 @@ public actor Agent {
         let started = ContinuousClock.now
         let status = TurnStatus(
             channel: channel, chatID: chatID, started: started,
-            tick: statusTick, logger: logger)
+            tick: statusTick, logger: logger,
+            waiting: { [weak self] in await self?.waitingCount(chatID: chatID) ?? 0 })
         // 推論本體放進一個可以取消的 Task，停止按鈕取消的就是它。
         // 不能直接取消佇列裡那個：那個存的是最新排進來的，不是正在跑的這個。
         let work = Task { [weak self] in

@@ -1040,6 +1040,29 @@ struct AgentInterjectionTests {
         #expect(await channel.finalStatuses.first?.contains("🔀 收到新訊息") == true)
     }
 
+    @Test("工具執行期間插話，狀態訊息馬上回報收到，接走之後那行就消失")
+    func statusAcknowledgesInterjection() async throws {
+        let tool = FakeTool(duration: .milliseconds(300))
+        let model = FakeModel(replies: [.toolCall("fake_tool"), .text("做完了")])
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: model, channel: channel, tools: [tool])
+
+        await agent.handleMessage(message("做事"))
+        try await waitUntil { await tool.calls.count == 1 }
+        await agent.handleMessage(message("補一句"))
+        // 不等工具跑完：回報收到要在那句話被看到之前
+        try await waitUntil {
+            await channel.statuses.first?.contains { $0.contains(TurnStatus.waitingText(1)) } == true
+        }
+        #expect(await tool.calls.count == 1)
+        await agent.drain()
+
+        // 被接走之後的下一次改寫（送出第 2 步的請求時）就不再顯示
+        let history = try #require(await channel.statuses.first)
+        let shown = try #require(history.firstIndex { $0.contains("📝") })
+        #expect(history[(shown + 1)...].contains { $0.contains("步驟 2") && !$0.contains("📝") })
+    }
+
     @Test("插話不會把正在跑的指令殺掉")
     func doesNotKillRunningTool() async throws {
         let tool = FakeTool(duration: .milliseconds(300))

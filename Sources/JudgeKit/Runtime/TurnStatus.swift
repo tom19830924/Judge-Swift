@@ -27,6 +27,9 @@ actor TurnStatus {
     private let logger: Logger
     /// 沒有新動作時多久更新一次經過時間。測試會調短，正式用預設值。
     private let tick: Duration
+    /// 還在等著併進這一輪的插話有幾則。每次組文字時才去問，不自己計數：
+    /// 「收到插話」跟「插話被接走」的通知可能顛倒順序到達，自己計數的話數字會卡住。
+    private let waiting: @Sendable () async -> Int
     /// 第一次 ``record(step:)`` 之後才有
     private var message: StatusMessage?
     /// 目前做到第幾步
@@ -36,12 +39,14 @@ actor TurnStatus {
     init(
         channel: any Channel, chatID: String, started: ContinuousClock.Instant = .now,
         tick: Duration, logger: Logger = .standard,
+        waiting: @escaping @Sendable () async -> Int = { 0 },
     ) {
         self.channel = channel
         self.chatID = chatID
         self.started = started
         self.tick = tick
         self.logger = logger
+        self.waiting = waiting
     }
 
     /// 開始定期更新經過時間。狀態訊息要等第一次請求送出才出現——
@@ -50,7 +55,7 @@ actor TurnStatus {
         ticker = Task { [weak self, tick] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: tick) } catch { return }
-                await self?.refresh()
+                await self?.refreshNow()
             }
         }
     }
@@ -59,7 +64,7 @@ actor TurnStatus {
     func record(step: Int) async {
         self.step = step
         guard message != nil else { return await show() }
-        await refresh()
+        await refreshNow()
     }
 
     /// 這一輪怎麼收尾的，決定狀態訊息最後長什麼樣
@@ -105,23 +110,37 @@ actor TurnStatus {
         guard message == nil else { return }
         do {
             message = try await channel.sendStatus(
-                chatID: chatID, text: text(elapsed: elapsed), controls: Self.controls)
+                chatID: chatID, text: text(elapsed: elapsed, waiting: await waiting()),
+                controls: Self.controls)
         } catch {
             logger.log(tag: chatID, "送不出狀態訊息：\(error.readableMessage)")
         }
     }
 
-    private func refresh() async {
+    /// 馬上改寫一次，不等下一個間隔。收到插話時要立刻回報，所以不是 private。
+    func refreshNow() async {
         guard let message else { return }
-        await message.update(text(elapsed: elapsed), Self.controls)
+        let count = await waiting()
+        await message.update(text(elapsed: elapsed, waiting: count), Self.controls)
     }
 
     /// 「⏳ 步驟 3 · 經過 125 秒」。還沒過一秒就改講「開始」：
     /// 那一刻必定是 0 秒，寫出來是廢話，但留個字樣才看得出訊息已經送到。
-    func text(elapsed: Duration) -> String {
+    ///
+    /// 有插話在等時多一行，讓用戶知道那句話有收到、什麼時候會被看到。
+    /// 接走之後下一次改寫就不見了，不用另外收尾。
+    func text(elapsed: Duration, waiting: Int = 0) -> String {
         let step = "步驟 \(step)"
-        guard elapsed.components.seconds > 0 else { return "⏳ 開始" + Self.separator + step }
-        return "⏳ " + step + Self.separator + Self.elapsedText(elapsed)
+        var line =
+            elapsed.components.seconds > 0
+            ? "⏳ " + step + Self.separator + Self.elapsedText(elapsed)
+            : "⏳ 開始" + Self.separator + step
+        if waiting > 0 { line += "\n" + Self.waitingText(waiting) }
+        return line
+    }
+
+    static func waitingText(_ count: Int) -> String {
+        "📝 收到 \(count) 則補充，下一步會看到"
     }
 
     /// 一律顯示秒數。不換成分鐘有兩個理由：長任務看得出還在前進；
