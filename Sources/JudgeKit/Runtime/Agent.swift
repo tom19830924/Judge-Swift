@@ -8,15 +8,13 @@ import Foundry
 public actor Agent {
     let model: any ModelClient
     let channel: any Channel
-    let store: SessionStore
+    let conversations: Conversations
     /// 每次推論都重讀，改完 IDENTITY.md 不用重啟
     let systemPrompt: @Sendable () -> String
     let logger: Logger
     /// 模型能用的工具，用名稱查
     let tools: [String: any Tool]
     let toolSpecs: [ToolSpec]
-    /// 每個聊天室目前在哪一段對話。沒有就是下一則訊息要開新的一段。
-    var sessions: [String: ActiveSession] = [:]
     /// 每個聊天室最新排進去的工作，串起來確保同一個聊天室一次只處理一則訊息
     var queues: [String: Queued] = [:]
     /// 每個聊天室「正在執行」的那一輪。``queues`` 存的是最新排進來的，可能還卡在
@@ -62,12 +60,6 @@ public actor Agent {
         "[系統備註] 上一輪處理被用戶按停止中止，沒有做完。除非用戶要求，不要接著做；"
         + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
 
-    /// 進行中的一段對話：基本資料加上送給模型的完整上下文
-    struct ActiveSession {
-        var info: SessionInfo
-        var history: [Message]
-    }
-
     /// 排隊中的處理工作。id 用來判斷佇列尾端是不是還是自己（Task 不是物件，不能比對身分）
     struct Queued {
         var id: Int
@@ -96,7 +88,7 @@ public actor Agent {
     ) {
         self.model = model
         self.channel = channel
-        self.store = store
+        self.conversations = Conversations(store: store, model: model.model)
         self.tools = Dictionary(tools.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
         self.toolSpecs = tools.map(\.spec)
         self.maxSteps = maxSteps
@@ -183,21 +175,18 @@ public actor Agent {
     ///
     /// 不另外記「剛剛在哪一段」：剛打完 /new 還沒傳訊息就重啟的話，會接回 /new 之前那段。
     public func restoreAll() async {
-        let chatIDs: [String]
+        let restored: [ActiveSession]
         do {
-            chatIDs = try await store.chatIDs()
+            restored = try await conversations.restoreAll()
         } catch {
             logger.log("讀不到舊的對話：\(error.readableMessage)")
             return
         }
-        for chatID in chatIDs {
-            guard let latest = try? await store.recentSessions(chatID: chatID, limit: 1).first,
-                let session = try? await load(latest)
-            else { continue }
-            sessions[chatID] = session
-            logger.log(tag: chatID, "啟動接回：\(latest.title)（\(session.history.count) 則）")
+        for session in restored {
+            let chatID = session.info.chatID
+            logger.log(tag: chatID, "啟動接回：\(session.info.title)（\(session.history.count) 則）")
             try? await channel.send(
-                chatID: chatID, text: "🔄 已重新啟動，接續上次的對話。\n\(describe(session))")
+                chatID: chatID, text: "🔄 已重新啟動，接續上次的對話。\n\(session.label)")
         }
     }
 
@@ -250,9 +239,9 @@ public actor Agent {
         await status.start()
         turnLog.start()
         do {
-            try await startSessionIfNeeded(chatID: chatID, firstText: texts.first ?? "")
-            // 連續的用戶訊息在上下文裡會併成一則（``append(_:chatID:usage:)``）
-            for text in texts { try await append(.user(text), chatID: chatID) }
+            try await conversations.startIfNeeded(chatID: chatID, firstText: texts.first ?? "")
+            // 連續的用戶訊息在上下文裡會併成一則（``Conversations/append(_:chatID:usage:)``）
+            for text in texts { try await conversations.append(.user(text), chatID: chatID) }
             let outcome = try await runTurn(
                 chatID: chatID, log: turnLog, status: status, stats: &stats)
             await status.finish(outcome)
@@ -261,7 +250,7 @@ public actor Agent {
         } catch {
             // 已經寫進資料庫的部分留著，但記憶體裡的上下文可能停在半截的工具呼叫上，
             // 補成「中斷」才不會讓下一則訊息被 API 拒絕
-            repairHistory(chatID: chatID)
+            await conversations.repair(chatID: chatID)
             // 被中止不是出錯。狀態訊息和給用戶的回報都由 stopNow 那側做：
             // 這個 Task 已經被取消，送訊息出去只會再失敗一次
             guard !(error is CancellationError || Task.isCancelled) else {
@@ -304,7 +293,7 @@ public actor Agent {
         guard let open = openBatch[chatID], let texts = pending[open], !texts.isEmpty else { return }
         pending[open] = []
         openBatch[chatID] = nil
-        for text in texts { try await append(.user(text), chatID: chatID) }
+        for text in texts { try await conversations.append(.user(text), chatID: chatID) }
         logger.log(tag: chatID, "把 \(texts.count) 則新訊息併進這一輪")
     }
 
@@ -313,15 +302,8 @@ public actor Agent {
     ///
     /// 先修補上下文再寫備註：順序反過來的話，備註會併進半截的工具呼叫裡。
     func noteStopped(chatID: String) async {
-        repairHistory(chatID: chatID)
-        try? await append(.user(Self.stoppedNote), chatID: chatID)
-    }
-
-    /// 把目前的上下文修成 API 接受的形狀。跟重啟後讀回來時做的是同一件事。
-    func repairHistory(chatID: String) {
-        guard var session = sessions[chatID] else { return }
-        session.history = SessionStore.repaired(session.history)
-        sessions[chatID] = session
+        await conversations.repair(chatID: chatID)
+        try? await conversations.append(.user(Self.stoppedNote), chatID: chatID)
     }
 
     /// 一則用戶訊息的處理過程：問模型，模型要用工具就執行再問，直到它給出最終回覆。
@@ -339,7 +321,7 @@ public actor Agent {
             // 放在這裡是因為此刻上下文一定是完整的：上一步的工具結果已經寫回去了，
             // 不會把用戶的話插在半截的工具呼叫中間（那樣 API 會拒絕）。
             if step > 1 { try await takeWaiting(chatID: chatID) }
-            let history = sessions[chatID]?.history ?? []
+            let history = await conversations.history(chatID: chatID)
             log.request(step: step, historyCount: history.count)
             // 實測真正久的是等模型回應，所以每步送出請求時就更新
             await status.record(step: step)
@@ -365,7 +347,7 @@ public actor Agent {
                     chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return .done
             }
-            try await append(
+            try await conversations.append(
                 Message(role: .assistant, content: response.content), chatID: chatID,
                 usage: response.usage)
 
@@ -389,7 +371,7 @@ public actor Agent {
                 results.append(await runTool(call, chatID: chatID, preamble: reply, log: log))
                 if tools[call.name]?.endsTurn == true { endsTurn = true }
             }
-            try await append(.toolResults(results), chatID: chatID)
+            try await conversations.append(.toolResults(results), chatID: chatID)
 
             // 終止型工具（例如 ask）已經把球交還給用戶，繼續追問模型只會讓它自言自語。
             // 結果補完整才收工，下一則訊息才接得上。
@@ -465,44 +447,6 @@ public actor Agent {
         preamble.isEmpty ? text : preamble + "\n\n" + text
     }
 
-    // MARK: - 對話
-
-    /// 收到第一則訊息才開新的一段，空的對話不會留在清單裡
-    func startSessionIfNeeded(chatID: String, firstText: String) async throws {
-        guard sessions[chatID] == nil else { return }
-        let info = try await store.createSession(
-            chatID: chatID, title: SessionTitle.from(firstText), model: model.model)
-        sessions[chatID] = ActiveSession(info: info, history: [])
-    }
-
-    /// 寫進資料庫，同時加進記憶體裡的上下文。
-    ///
-    /// 上一則已經是用戶訊息時（例如上一輪出錯停住），上下文裡要合併成一則，
-    /// 維持用戶與模型交替，否則 API 會拒絕。資料庫照樣分開存，讀回來時再合併。
-    func append(_ message: Message, chatID: String, usage: Usage? = nil) async throws {
-        guard var session = sessions[chatID] else { return }
-        if message.role == .user, session.history.last?.role == .user {
-            session.history[session.history.count - 1].content += message.content
-        } else {
-            session.history.append(message)
-        }
-        session.info.messageCount += 1
-        if let usage { session.info.lastInputTokens = usage.inputTokens }
-        sessions[chatID] = session
-        try await store.append(
-            message, to: session.info.id, model: model.model, inputTokens: usage?.inputTokens)
-    }
-
-    /// 從資料庫讀回一段對話的內容
-    func load(_ info: SessionInfo) async throws -> ActiveSession {
-        ActiveSession(info: info, history: try await store.messages(of: info.id))
-    }
-
-    /// 回報目前在哪一段、有多少內容
-    func describe(_ session: ActiveSession) -> String {
-        "「\(session.info.title)」（\(session.history.count) 則訊息）"
-    }
-
     // MARK: - 指令
 
     /// 這個代理人支援的指令，啟動時註冊成通訊軟體的指令選單。
@@ -523,7 +467,7 @@ public actor Agent {
         let argument = command.argument
         switch command.name {
         case "new":
-            sessions[chatID] = nil
+            await conversations.close(chatID: chatID)
             try? await channel.send(chatID: chatID, text: "✨ 已開新的對話。之前的對話都還在，打 /resume 可以切回去。")
         case "resume":
             await resume(chatID: chatID, argument: argument)
@@ -538,8 +482,8 @@ public actor Agent {
 
     func showStatus(chatID: String) async {
         var lines = ["模型：\(model.model)"]
-        if let session = sessions[chatID] {
-            lines.append("目前這段：\(describe(session))")
+        if let session = await conversations.current(chatID: chatID) {
+            lines.append("目前這段：\(session.label)")
             if let tokens = session.info.lastInputTokens {
                 lines.append("上次送出：約 \(tokens) token")
             }
@@ -553,7 +497,7 @@ public actor Agent {
     func resume(chatID: String, argument: String) async {
         let recent: [SessionInfo]
         do {
-            recent = try await store.recentSessions(chatID: chatID, limit: Self.resumeListSize)
+            recent = try await conversations.recent(chatID: chatID, limit: Self.resumeListSize)
         } catch {
             try? await channel.send(chatID: chatID, text: "讀不到舊的對話：\(error.readableMessage)")
             return
@@ -576,7 +520,7 @@ public actor Agent {
 
     /// 按鈕顯示完整標籤，按下去送出的是 `/resume 編號`：callback_data 只有 64 bytes，塞不下標題
     func showResumeList(chatID: String, recent: [SessionInfo]) async {
-        let currentID = sessions[chatID]?.info.id
+        let currentID = await conversations.current(chatID: chatID)?.info.id
         let buttons = recent.enumerated().map { index, info in
             ChoiceButton(
                 label: "\(info.id == currentID ? "▶ " : "")\(info.title)・\(Self.timeText(info.updatedAt))",
@@ -591,14 +535,13 @@ public actor Agent {
     }
 
     func switchTo(_ info: SessionInfo, chatID: String) async {
-        guard sessions[chatID]?.info.id != info.id else {
+        guard await conversations.current(chatID: chatID)?.info.id != info.id else {
             try? await channel.send(chatID: chatID, text: "已經在這段了：\(info.title)")
             return
         }
         do {
-            let session = try await load(info)
-            sessions[chatID] = session
-            try? await channel.send(chatID: chatID, text: "已切換到：\(describe(session))")
+            let session = try await conversations.switchTo(info, chatID: chatID)
+            try? await channel.send(chatID: chatID, text: "已切換到：\(session.label)")
         } catch {
             try? await channel.send(chatID: chatID, text: "讀不到這段對話：\(error.readableMessage)")
         }
@@ -609,7 +552,7 @@ public actor Agent {
     /// 請模型那次是獨立於對話之外的一次性請求，問答都不寫進對話紀錄，
     /// 所以之後的每一輪推論看不到它（理由見 ``SessionTitle/request(for:)``）。
     func rename(chatID: String, argument: String) async {
-        guard let session = sessions[chatID], !session.history.isEmpty else {
+        guard let session = await conversations.current(chatID: chatID), !session.history.isEmpty else {
             try? await channel.send(chatID: chatID, text: "目前沒有對話內容，無法命名。")
             return
         }
@@ -632,12 +575,11 @@ public actor Agent {
         }
 
         do {
-            try await store.rename(sessionID: session.info.id, title: title)
+            try await conversations.rename(chatID: chatID, title: title)
         } catch {
             try? await channel.send(chatID: chatID, text: "改名失敗：\(error.readableMessage)")
             return
         }
-        sessions[chatID]?.info.title = title
         try? await channel.send(chatID: chatID, text: "已命名為：\(title)")
     }
 
