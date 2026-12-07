@@ -22,18 +22,41 @@ public struct TelegramUser: Decodable, Sendable, Hashable {
     }
 }
 
+/// 訊息文字裡被 Telegram 標出來的一段，例如指令、連結、提及。
+///
+/// `offset` 和 `length` 的單位是 **UTF-16 碼元**，不是字元：
+/// 中文一個字算一個碼元、emoji 算兩個，所以切字串時要走 `String.UTF16View`。
+public struct TelegramMessageEntity: Decodable, Sendable, Hashable {
+    /// bot_command、url、mention…，只有 bot_command 用得到
+    public var type: String
+    public var offset: Int
+    public var length: Int
+
+    public init(type: String, offset: Int, length: Int) {
+        self.type = type
+        self.offset = offset
+        self.length = length
+    }
+}
+
 public struct TelegramMessage: Decodable, Sendable, Hashable {
     public var messageID: Int64
     /// 貼圖、照片這類訊息沒有文字
     public var text: String?
     public var from: TelegramUser?
     public var chat: TelegramChat
+    /// 文字裡被標記的片段，沒有標記時 Telegram 不送這個欄位
+    public var entities: [TelegramMessageEntity]?
 
-    public init(messageID: Int64, text: String? = nil, from: TelegramUser? = nil, chat: TelegramChat) {
+    public init(
+        messageID: Int64, text: String? = nil, from: TelegramUser? = nil, chat: TelegramChat,
+        entities: [TelegramMessageEntity]? = nil,
+    ) {
         self.messageID = messageID
         self.text = text
         self.from = from
         self.chat = chat
+        self.entities = entities
     }
 
     enum CodingKeys: String, CodingKey {
@@ -41,6 +64,24 @@ public struct TelegramMessage: Decodable, Sendable, Hashable {
         case text
         case from
         case chat
+        case entities
+    }
+
+    /// 這則訊息開頭的指令，含斜線（例如 `/rename`）和參數。
+    ///
+    /// 只認 Telegram 自己標成 `bot_command` 且從第 0 個位置開始的那一段：
+    /// 指令的規則（哪些字元算、大小寫怎麼算）是 Telegram 定的，自己用斜線去猜會跟它對不上。
+    /// 句子中間出現的 `/something` 不是指令，所以 offset 必須是 0。
+    public var command: (name: String, argument: String)? {
+        guard let text,
+            let entity = entities?.first(where: { $0.type == "bot_command" && $0.offset == 0 }),
+            entity.length > 0
+        else { return nil }
+        let units = Array(text.utf16)
+        guard entity.length <= units.count else { return nil }
+        let name = String(decoding: units.prefix(entity.length), as: UTF16.self)
+        let rest = String(decoding: units.dropFirst(entity.length), as: UTF16.self)
+        return (name, rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 

@@ -26,7 +26,8 @@ struct TelegramChannelTests {
     }
 
     func update(
-        userID: Int64 = 42, chatType: String = "private", text: String? = "你好", updateID: Int64 = 1
+        userID: Int64 = 42, chatType: String = "private", text: String? = "你好", updateID: Int64 = 1,
+        entities: [TelegramMessageEntity]? = nil,
     )
         -> TelegramUpdate
     {
@@ -34,8 +35,13 @@ struct TelegramChannelTests {
             updateID: updateID,
             message: TelegramMessage(
                 messageID: 7, text: text, from: TelegramUser(id: userID),
-                chat: TelegramChat(id: 100, type: chatType)),
+                chat: TelegramChat(id: 100, type: chatType), entities: entities),
         )
+    }
+
+    /// Telegram 替指令標的 entity：長度是 UTF-16 碼元數，指令名都是 ASCII 所以等於字元數
+    func commandEntity(length: Int, offset: Int = 0) -> TelegramMessageEntity {
+        TelegramMessageEntity(type: "bot_command", offset: offset, length: length)
     }
 
     func callback(
@@ -54,6 +60,34 @@ struct TelegramChannelTests {
         #expect(
             converter().incoming(from: update())
                 == IncomingMessage(chatID: "100", userID: "42", text: "你好"))
+    }
+
+    @Test("Telegram 標成指令的訊息會帶著指令送進來")
+    func carriesCommand() {
+        let message = update(text: "/rename Judge 開發進度", entities: [commandEntity(length: 7)])
+        let incoming = converter().incoming(from: message)
+        #expect(incoming?.command == CommandInvocation(name: "rename", argument: "Judge 開發進度"))
+        // text 保留原樣：指令只是多一個解讀，不是取代
+        #expect(incoming?.text == "/rename Judge 開發進度")
+    }
+
+    @Test("沒有 entity 就是一般訊息，交給模型")
+    func withoutEntityIsPlainText() {
+        // Telegram 不把 /你好 當指令（名稱只能是英數和底線），我們也不該自己認
+        #expect(converter().incoming(from: update(text: "/你好"))?.command == nil)
+    }
+
+    @Test("句子中間的指令不算，只認開頭那一個")
+    func ignoresCommandInMiddle() {
+        let message = update(
+            text: "看看 /tmp 裡面有什麼", entities: [commandEntity(length: 4, offset: 3)])
+        #expect(converter().incoming(from: message)?.command == nil)
+    }
+
+    @Test("指令名大小寫原樣保留，打錯就是打錯")
+    func keepsCommandCase() {
+        let message = update(text: "/New", entities: [commandEntity(length: 4)])
+        #expect(converter().incoming(from: message)?.command == CommandInvocation(name: "New"))
     }
 
     @Test("白名單外的帳號被擋掉")
@@ -120,6 +154,14 @@ struct TelegramChannelTests {
         #expect(
             converter().incoming(from: callback())
                 == IncomingMessage(chatID: "100", userID: "42", text: "是"))
+    }
+
+    @Test("按鈕送出的指令沒有 entity 可以靠，自己從 payload 認")
+    func parsesCommandInCallbackPayload() {
+        // /resume 清單的按鈕 payload 是程式自己組的，格式已知
+        let incoming = converter().incoming(from: callback(data: "/resume 2"))
+        #expect(incoming?.command == CommandInvocation(name: "resume", argument: "2"))
+        #expect(converter().incoming(from: callback(data: "繼續"))?.command == nil)
     }
 
     @Test("白名單外的帳號按按鈕也被擋掉")

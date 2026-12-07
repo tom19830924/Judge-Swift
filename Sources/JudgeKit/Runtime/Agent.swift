@@ -121,13 +121,13 @@ public actor Agent {
             return
         }
         let chatID = incoming.chatID
-        let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("/") {
+        if let command = incoming.command {
             // 指令之後來的文字要排在指令後面，不能併進指令之前的那一批
             openBatch[chatID] = nil
-            enqueue(chatID: chatID, id: id) { await $0.runCommand(text, chatID: chatID) }
+            enqueue(chatID: chatID, id: id) { await $0.runCommand(command, chatID: chatID) }
             return
         }
+        let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
         // 模型還在想的話就中止它：這一輪已經問出去的東西看不到這句話，
         // 讓它作廢，由帶著新訊息的那一輪重新問一次，用戶只會收到一次回覆
         let wasThinking = thinking[chatID] != nil
@@ -519,22 +519,21 @@ public actor Agent {
         Command(name: "status", description: "看目前的模型和對話"),
     ]
 
-    func runCommand(_ text: String, chatID: String) async {
-        let parts = text.split(separator: " ", maxSplits: 1)
-        let name = parts.first.map(String.init) ?? text
-        let argument = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
-        switch name {
-        case "/new":
+    /// 執行一句指令。名稱大小寫敏感：`/New` 不是 `/new`，照樣回「不認識的指令」。
+    func runCommand(_ command: CommandInvocation, chatID: String) async {
+        let argument = command.argument
+        switch command.name {
+        case "new":
             sessions[chatID] = nil
             try? await channel.send(chatID: chatID, text: "✨ 已開新的對話。之前的對話都還在，打 /resume 可以切回去。")
-        case "/resume":
+        case "resume":
             await resume(chatID: chatID, argument: argument)
-        case "/rename":
+        case "rename":
             await rename(chatID: chatID, argument: argument)
-        case "/status":
+        case "status":
             await showStatus(chatID: chatID)
         default:
-            try? await channel.send(chatID: chatID, text: "不認識的指令：\(name)")
+            try? await channel.send(chatID: chatID, text: "不認識的指令：/\(command.name)")
         }
     }
 

@@ -8,12 +8,37 @@ public struct IncomingMessage: Sendable, Hashable {
     public var text: String
     /// 不是打字，而是按了狀態訊息上的控制按鈕。有值時 `text` 沒有意義。
     public var control: ControlAction?
+    /// 這則訊息是一句指令。有值時不交給模型，直接走指令的分支。
+    ///
+    /// 認定的責任在通訊軟體那一側：Telegram 自己會標出哪一段是指令，
+    /// 用 `/` 開頭去猜會跟它的規則對不上（`/你好` 它不算指令、句中的 `/tmp` 也不算）。
+    public var command: CommandInvocation?
 
-    public init(chatID: String, userID: String, text: String, control: ControlAction? = nil) {
+    public init(
+        chatID: String, userID: String, text: String, control: ControlAction? = nil,
+        command: CommandInvocation? = nil,
+    ) {
         self.chatID = chatID
         self.userID = userID
         self.text = text
         self.control = control
+        self.command = command
+    }
+}
+
+/// 用戶打出來的一句指令：指令名加上後面剩下的文字。
+///
+/// 大小寫原樣保留，不做正規化：`/New` 就是打錯，該回「不認識的指令」。
+/// 在 Telegram 輸入框打 `/` 會跳出選單，點選送出的一定是對的。
+public struct CommandInvocation: Sendable, Hashable {
+    /// 指令名，不含開頭的斜線
+    public var name: String
+    /// 指令名之後的文字，前後空白已經去掉
+    public var argument: String
+
+    public init(name: String, argument: String = "") {
+        self.name = name
+        self.argument = argument
     }
 }
 

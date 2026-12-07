@@ -232,23 +232,44 @@ public struct TelegramChannel: Channel {
         guard let message = update.message, let text = message.text, let from = message.from else {
             return nil
         }
-        return incoming(text: text, from: from, chat: message.chat)
+        let command = message.command.map {
+            CommandInvocation(name: String($0.name.dropFirst()), argument: $0.argument)
+        }
+        return incoming(text: text, from: from, chat: message.chat, command: command)
     }
 
     /// 按下按鈕等同用戶把按鈕上的字打出來傳送，所以轉成一般的訊息，Agent 不用認識按鈕
+    ///
+    /// 按鈕的 payload 沒有 entity 可以依靠（那是 Telegram 替**用戶輸入**標的），
+    /// 所以指令要自己認。這裡可以自己認是因為 payload 是程式自己組出來的
+    /// （例如 `/resume 2`），不是用戶打的，格式已知。
     func incoming(from query: TelegramCallbackQuery) -> IncomingMessage? {
         guard let data = query.data, let chat = query.message?.chat else { return nil }
-        return incoming(text: data, from: query.from, chat: chat)
+        return incoming(
+            text: data, from: query.from, chat: chat, command: Self.command(inPayload: data))
+    }
+
+    /// 從按鈕 payload 切出指令：`/名稱` 加上後面剩下的文字
+    static func command(inPayload payload: String) -> CommandInvocation? {
+        guard payload.hasPrefix("/") else { return nil }
+        let body = payload.dropFirst()
+        let parts = body.split(separator: " ", maxSplits: 1)
+        guard let name = parts.first, !name.isEmpty else { return nil }
+        let argument = parts.count > 1 ? String(parts[1]) : ""
+        return CommandInvocation(
+            name: String(name), argument: argument.trimmingCharacters(in: .whitespaces))
     }
 
     /// 白名單和私訊的檢查，訊息和按鈕事件共用
-    func incoming(text: String, from: TelegramUser, chat: TelegramChat) -> IncomingMessage? {
+    func incoming(
+        text: String, from: TelegramUser, chat: TelegramChat, command: CommandInvocation?,
+    ) -> IncomingMessage? {
         let userID = String(from.id)
         guard chat.type == "private", allowedUserIDs.contains(userID) else {
             logger.log("忽略：帳號 \(userID)，聊天類型 \(chat.type)")
             return nil
         }
-        return IncomingMessage(chatID: String(chat.id), userID: userID, text: text)
+        return IncomingMessage(chatID: String(chat.id), userID: userID, text: text, command: command)
     }
 }
 

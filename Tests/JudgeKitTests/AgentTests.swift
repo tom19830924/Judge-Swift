@@ -20,7 +20,7 @@ struct AgentTests {
         let model = FakeModel(reply: "你好")
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "嗨"))
         await agent.drain()
 
         #expect(await channel.sent.map(\.chatID) == ["1"])
@@ -36,9 +36,9 @@ struct AgentTests {
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
         // 分兩次送出：連打的話會併成同一批，變成只有一次請求（見「連打的訊息併成一批」）
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "B"))
         await agent.drain()
 
         let second = try #require(await model.requests.last)
@@ -50,9 +50,9 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "2", text: "B"))
         await agent.drain()
 
         #expect(await model.requests[1].messages == [.user("B")])
@@ -63,12 +63,12 @@ struct AgentTests {
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了")), .text("好")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("炸了"))
 
         // 失敗的那輪留在紀錄裡，下一則訊息接得上（連續的用戶訊息併成一則）
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "B"))
         await agent.drain()
         #expect(
             await model.requests[1].messages == [Message(role: .user, content: [.text("A"), .text("B")])])
@@ -81,7 +81,7 @@ struct AgentTests {
         ])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("max_tokens"))
     }
@@ -91,11 +91,11 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/new"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "/new"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "B"))
         await agent.drain()
 
         #expect(await model.requests.count == 2)
@@ -107,9 +107,9 @@ struct AgentTests {
         let model = FakeModel(model: "m-1", replies: [.text("一")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "/status"))
         await agent.drain()
         #expect(await channel.sentTexts[1].contains("m-1"))
         #expect(await channel.sentTexts[1].contains("2 則"))
@@ -119,7 +119,7 @@ struct AgentTests {
     func statusBeforeFirstMessage() async throws {
         let channel = FakeChannel()
         let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "/status"))
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("還沒開始"))
     }
@@ -129,21 +129,29 @@ struct AgentTests {
         let model = FakeModel(replies: [])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/nope"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "/nope"))
         await agent.drain()
         #expect(await model.requests.isEmpty)
         #expect(await channel.sentTexts[0].contains("/nope"))
     }
 
-    @Test("指令選單列出的每個指令都真的能用")
-    func everyAdvertisedCommandWorks() async throws {
+    @Test("指令名大小寫敏感，/New 不等於 /new")
+    func commandsAreCaseSensitive() async throws {
+        let channel = FakeChannel()
+        let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "/New"))
+        await agent.drain()
+        #expect(await channel.sentTexts == ["不認識的指令：/New"])
+    }
+
+    @Test("指令選單列出的每個指令都真的能用") func everyAdvertisedCommandWorks() async throws {
         // 選單是整份覆蓋送給通訊軟體的，列了做不到的指令等於騙用戶。
         // 加指令時 Agent.commands 和 runCommand 的分支要一起改，這個測試就是防呆
         for command in Agent.commands {
             let channel = FakeChannel()
             let agent = try await makeAgent(model: FakeModel(replies: []), channel: channel)
             await agent.handleMessage(
-                IncomingMessage(chatID: "1", userID: "42", text: command.slashed))
+                IncomingMessage.typed(chatID: "1", text: command.slashed))
             await agent.drain()
             let replies = await channel.sentTexts
             #expect(replies.count == 1, "\(command.slashed) 沒有回應")
@@ -157,7 +165,7 @@ struct AgentTests {
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
         for text in ["A", "B", "C"] {
-            await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
+            await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: text))
         }
         await agent.drain()
 
@@ -173,9 +181,9 @@ struct AgentTests {
         let model = FakeModel(replies: [.text("一"), .text("二")])
         let channel = FakeChannel()
         let agent = try await makeAgent(model: model, channel: channel)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "A"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "A"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "B"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "B"))
         await agent.drain()
         #expect(await channel.sentTexts == ["一", "二"])
     }
@@ -190,7 +198,7 @@ struct AgentTests {
             logger: .silent
         ) { "系統提示" }
         await agent.handleMessage(
-            IncomingMessage(chatID: "1", userID: "42", text: "做一件久一點的事"))
+            IncomingMessage.typed(chatID: "1", text: "做一件久一點的事"))
         await agent.drain()
 
         let latest = try #require(await channel.finalStatuses.first)
@@ -208,7 +216,7 @@ struct AgentTests {
             model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
             statusTick: .milliseconds(10), logger: .silent
         ) { "系統提示" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "想一下"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "想一下"))
 
         try await waitUntil { await channel.finalStatuses.first?.contains("步驟 1") == true }
         // 模型還沒回應，狀態訊息就已經講出做到哪一步了
@@ -240,7 +248,7 @@ struct AgentToolLoopTests {
     }
 
     func send(_ agent: Agent, _ text: String) async {
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: text))
         await agent.drain()
     }
 
@@ -474,7 +482,7 @@ struct AgentSessionTests {
     }
 
     func send(_ agent: Agent, _ text: String) async {
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: text))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: text))
         await agent.drain()
     }
 
@@ -677,11 +685,11 @@ struct AgentSessionTests {
         let channel = FakeChannel()
         let agent = makeAgent(
             model: FakeModel(replies: [.text("一"), .text("二")]), channel: channel, store: store)
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "甲"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "甲"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "乙"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "2", text: "乙"))
         await agent.drain()
-        await agent.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "/resume"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "2", text: "/resume"))
         await agent.drain()
 
         let buttons = try #require(await channel.sentButtons.last)
@@ -694,9 +702,9 @@ struct AgentSessionTests {
         let store = try await SessionStore(path: ":memory:")
         let first = makeAgent(
             model: FakeModel(replies: [.text("一"), .text("二")]), channel: FakeChannel(), store: store)
-        await first.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "甲"))
+        await first.handleMessage(IncomingMessage.typed(chatID: "1", text: "甲"))
         await first.drain()
-        await first.handleMessage(IncomingMessage(chatID: "2", userID: "42", text: "乙"))
+        await first.handleMessage(IncomingMessage.typed(chatID: "2", text: "乙"))
         await first.drain()
 
         // 換一個 Agent 代表重新啟動，資料庫是同一個
@@ -709,7 +717,7 @@ struct AgentSessionTests {
         #expect(await channel.sentTexts.allSatisfy { $0.contains("已重新啟動") })
 
         // 接回來的上下文要能繼續用
-        await restarted.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "丙"))
+        await restarted.handleMessage(IncomingMessage.typed(chatID: "1", text: "丙"))
         await restarted.drain()
         #expect(await model.requests[0].messages == [.user("甲"), .assistant("一"), .user("丙")])
     }
@@ -736,7 +744,7 @@ struct AgentStopTests {
     }
 
     func message(_ text: String) -> IncomingMessage {
-        IncomingMessage(chatID: "1", userID: "42", text: text)
+        IncomingMessage.typed(chatID: "1", text: text)
     }
 
     /// 按下狀態訊息上的停止按鈕
@@ -934,7 +942,7 @@ struct AgentInterjectionTests {
     }
 
     func message(_ text: String) -> IncomingMessage {
-        IncomingMessage(chatID: "1", userID: "42", text: text)
+        IncomingMessage.typed(chatID: "1", text: text)
     }
 
     @Test("工具執行期間傳來的訊息，下一步就併進上下文")

@@ -164,3 +164,26 @@ public actor FakeTool: Tool {
         }
     }
 }
+
+extension IncomingMessage {
+    /// 模擬「用戶在 Telegram 打了一句話」送進來的訊息。
+    ///
+    /// 指令的辨識照 Telegram 的規則重現一次：斜線開頭、名稱只有英數和底線才算指令，
+    /// 大小寫原樣保留。這裡只是替代品，真正的辨識在 `TelegramMessage.command`，
+    /// 由 `TelegramChannelTests` 用實際的 entity 負責驗證。
+    public static func typed(
+        chatID: String = "1", userID: String = "42", text: String,
+    ) -> IncomingMessage {
+        IncomingMessage(chatID: chatID, userID: userID, text: text, command: command(in: text))
+    }
+
+    static func command(in text: String) -> CommandInvocation? {
+        guard text.hasPrefix("/") else { return nil }
+        let body = text.dropFirst()
+        let name = body.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+        guard !name.isEmpty, name.allSatisfy({ $0.isASCII }) else { return nil }
+        let rest = body.dropFirst(name.count)
+        return CommandInvocation(
+            name: String(name), argument: rest.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}

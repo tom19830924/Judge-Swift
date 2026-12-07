@@ -55,7 +55,7 @@ struct LogTests {
             model: model, channel: FakeChannel(), store: try await SessionStore(path: ":memory:"),
             logger: collector.logger()
         ) { "S" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "嗨"))
         await agent.drain()
 
         _ = try await collector.waitForLine(containing: "◀ 推論結束")
@@ -77,7 +77,7 @@ struct LogTests {
             model: FakeModel(reply: "好的"), channel: FakeChannel(),
             store: try await SessionStore(path: ":memory:"), logger: collector.logger()
         ) { "S" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "嗨"))
         await agent.drain()
 
         let line = try await collector.waitForLine(containing: "← 步驟")
@@ -92,7 +92,7 @@ struct LogTests {
             model: model, channel: FakeChannel(), store: try await SessionStore(path: ":memory:"),
             tools: [FakeTool()], logger: collector.logger()
         ) { "S" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "嗨"))
         await agent.drain()
 
         let line = try await collector.waitForLine(containing: "工具  fake_tool")
@@ -110,8 +110,8 @@ struct LogTests {
             model: model, channel: channel, store: try await SessionStore(path: ":memory:"),
             logger: collector.logger()
         ) { "S" }
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "嗨"))
-        await agent.handleMessage(IncomingMessage(chatID: "1", userID: "42", text: "/status"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "嗨"))
+        await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "/status"))
         await agent.drain()
 
         _ = try await collector.waitForLine(containing: "出錯：炸了")
