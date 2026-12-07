@@ -132,7 +132,7 @@ struct TelegramChannelTests {
         #expect(converter().incoming(from: callback(data: nil)) == nil)
     }
 
-    @Test("按下最新的問題會回報收到，把那則改寫成選中的選項、移除按鈕")
+    @Test("按下最新的問題會回報收到，在那則最後接上選中的選項、移除按鈕")
     func settlesCallbackQuery() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
         let channel = makeChannel(transport)
@@ -143,7 +143,7 @@ struct TelegramChannelTests {
         #expect(await transport.requests[1].url.path == "/botT/answerCallbackQuery")
         #expect(await transport.requests[2].url.path == "/botT/editMessageText")
         let body = try await transport.requestBody(2)
-        #expect(body["text"]?.stringValue == "\(TelegramChannel.chosenMark)是")
+        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.chosenMark)是")
         #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
     }
 
@@ -158,7 +158,7 @@ struct TelegramChannelTests {
 
         #expect(await received.texts.isEmpty)
         let body = try await transport.requestBody(2)
-        #expect(body["text"]?.stringValue == TelegramChannel.expiredNote)
+        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.expiredNote)")
     }
 
     @Test("沒送過任何按鈕時，按鈕事件一律當成過期")
@@ -169,15 +169,15 @@ struct TelegramChannelTests {
         await makeChannel(transport).handle(callback()) { await received.add($0.text) }
         #expect(await received.texts.isEmpty)
         let expired = try await transport.requestBody(1)["text"]?.stringValue
-        #expect(expired == TelegramChannel.expiredNote)
+        #expect(expired == "要開始嗎？\n\n\(TelegramChannel.expiredNote)")
     }
 
     @Test("送出新的按鈕會讓同一個聊天室的舊按鈕失效")
     func newButtonsExpireOldOnes() async throws {
         let prompt = LatestPrompt()
-        await prompt.record(chatID: "100", messageID: 7)
+        await prompt.record(chatID: "100", messageID: 7, text: "舊")
         #expect(await prompt.isLatest(chatID: "100", messageID: 7))
-        await prompt.record(chatID: "100", messageID: 8)
+        await prompt.record(chatID: "100", messageID: 8, text: "新")
         #expect(await prompt.isLatest(chatID: "100", messageID: 7) == false)
         #expect(await prompt.isLatest(chatID: "100", messageID: 8))
     }
@@ -185,7 +185,7 @@ struct TelegramChannelTests {
     @Test("認領過的問題不會再被認領第二次")
     func claimsPromptOnce() async throws {
         let prompt = LatestPrompt()
-        await prompt.record(chatID: "100", messageID: 7)
+        await prompt.record(chatID: "100", messageID: 7, text: "問")
         #expect(await prompt.claim(chatID: "100", messageID: 7))
         #expect(await prompt.claim(chatID: "100", messageID: 7) == false)
         #expect(await prompt.claim(chatID: "100") == nil)
@@ -194,8 +194,8 @@ struct TelegramChannelTests {
     @Test("各聊天室的最新問題分開記")
     func tracksPromptsPerChat() async throws {
         let prompt = LatestPrompt()
-        await prompt.record(chatID: "100", messageID: 7)
-        await prompt.record(chatID: "200", messageID: 9)
+        await prompt.record(chatID: "100", messageID: 7, text: "問")
+        await prompt.record(chatID: "200", messageID: 9, text: "問")
         #expect(await prompt.isLatest(chatID: "100", messageID: 7))
         #expect(await prompt.isLatest(chatID: "200", messageID: 9))
         #expect(await prompt.isLatest(chatID: "200", messageID: 7) == false)
@@ -211,7 +211,7 @@ struct TelegramChannelTests {
         #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7))
     }
 
-    @Test("用戶改用打字回答時，問題那則改寫成已直接回覆並收掉按鈕")
+    @Test("用戶改用打字回答時，問題那則保留原文、接上已直接回覆並收掉按鈕")
     func settlesPromptWhenUserTypes() async throws {
         let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
         let channel = makeChannel(transport)
@@ -220,7 +220,7 @@ struct TelegramChannelTests {
 
         let body = try await transport.requestBody(1)
         #expect(await transport.requests[1].url.path == "/botT/editMessageText")
-        #expect(body["text"]?.stringValue == TelegramChannel.typedNote)
+        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.typedNote)")
         // 按鈕移掉了，之後滑回去也按不到
         #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
         #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7) == false)
@@ -231,6 +231,26 @@ struct TelegramChannelTests {
         let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
         await makeChannel(transport).settlePendingPrompt(chatID: "100")
         #expect(await transport.requestCount == 0)
+    }
+
+    @Test("長問題被拆成多則時，記下的原文是掛按鈕的最後一則")
+    func recordsLastPartOfLongPrompt() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        let tail = "最後的問句？"
+        let text = String(repeating: "分", count: TelegramClient.maxMessageLength) + tail
+        try await channel.send(chatID: "100", text: text, buttons: [ChoiceButton("是")])
+        await channel.settlePendingPrompt(chatID: "100")
+
+        let body = try await transport.requestBody(2)
+        #expect(body["text"]?.stringValue == "\(tail)\n\n\(TelegramChannel.typedNote)")
+    }
+
+    @Test("拿不到原文時，問題那則整則改寫成結果")
+    func settlesWithoutOriginal() {
+        #expect(TelegramChannel.settled(nil, note: "✅ 是") == "✅ 是")
+        #expect(TelegramChannel.settled("", note: "✅ 是") == "✅ 是")
+        #expect(TelegramChannel.settled("問？", note: "✅ 是") == "問？\n\n✅ 是")
     }
 
     @Test("收到一般訊息時會順手收掉等待中的問題")

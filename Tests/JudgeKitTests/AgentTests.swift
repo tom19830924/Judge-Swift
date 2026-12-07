@@ -439,7 +439,7 @@ struct AgentToolLoopTests {
         #expect(await channel.sentButtonLabels == [["是", "否"]])
     }
 
-    @Test("模型這一步講的話會先送成一則，問題和按鈕是下一則")
+    @Test("模型這一步講的話和問題併成一則，按鈕掛在最後")
     func askCarriesModelPreamble() async throws {
         let tool = FakeTool(endsTurn: true)
         let model = FakeModel(replies: [
@@ -458,9 +458,9 @@ struct AgentToolLoopTests {
         let context = try #require(await tool.contexts.first)
         try await context.ask("你想怎麼走？", ["先寫路線圖", "先討論細節"])
 
-        // 說明和問題是兩則訊息，按鈕只掛在後面那則
-        #expect(await channel.sentTexts == ["我看完三份資料了，現況有三個缺口。", "你想怎麼走？"])
-        #expect(await channel.sentButtonLabels == [[], ["先寫路線圖", "先討論細節"]])
+        // 跟模型的回應一樣是一則：說明在前、空一行、問句在後
+        #expect(await channel.sentTexts == ["我看完三份資料了，現況有三個缺口。\n\n你想怎麼走？"])
+        #expect(await channel.sentButtonLabels == [["先寫路線圖", "先討論細節"]])
     }
 
 }
