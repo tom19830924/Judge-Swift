@@ -6,15 +6,9 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-08，對應 `chatgpt-oauth` 分支（ChatGPT 訂閱登入，**還沒合併回 main**）。
+更新時間：2026-12-08，對應 main 的 0250742（多模型切換、ChatGPT 訂閱登入、命令列 `judge run`）。
 
 ## 現況
-
-### 分支
-
-- `main`：多模型切換（Anthropic、OpenAI Responses、Gemini）、命令列改成 `judge run <代理人>`、`docs/`。
-- `chatgpt-oauth`：在 main 之上多了 ChatGPT 訂閱登入（OpenAIKit、JudgeKit、README、這份 HANDOFF）。
-  build、test、lint 都過，實機驗證過。**要不要合併回 main 等用戶決定**，沒有 push。
 
 ### 做完的兩件事
 
@@ -39,16 +33,15 @@
 
 ### 下一步（依序，動手前都先 ask）
 
-1. 決定 `chatgpt-oauth` 要不要合併回 main。
-2. Telegram 實機跑一輪：啟動改成 `judge run judge-dev`，用 `/model` 在 5 個模型之間換。
+1. Telegram 實機跑一輪：啟動改成 `judge run judge-dev`，用 `/model` 在 5 個模型之間換。
    **Telegram 介面這段還沒驗過**（驗證程式沒有經過它）。
-3. **mixroute 的 Gemini 很不穩**：2026-12-08 的實機測試裡 12 次上場有 6 次回 500（`failed to decode credentials file`），
+2. **mixroute 的 Gemini 很不穩**：2026-12-08 的實機測試裡 12 次上場有 6 次回 500（`failed to decode credentials file`），
    重試 3 次都失敗，那一輪就停在半路，要用戶說「繼續」。可以做的：重試久一點、log 記下重試、
    失敗時換別的模型接手（Hermes 的 fallback）。用戶還沒決定要不要處理。
-4. ChatGPT 端點沒有命中 prompt cache（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，並把 system prompt
+3. ChatGPT 端點沒有命中 prompt cache（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，並把 system prompt
    放進開頭的 developer 項目（說 `instructions` 會被接在 input 後面、打斷快取）。訂閱不另外計費，
    但可能比較快吃掉額度。
-5. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
+4. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
    要給用戶看得懂的訊息；mixroute 模型名稱打錯回 503（`code: model_not_found`），會被重試 3 次。
 
 還沒驗到、但不急的：ChatGPT token 過期後自動換新（要等 12/18，或手動改 `expiresAt` 測）；
@@ -78,7 +71,7 @@ ChatGPT 額度用完的錯誤實際長怎樣。
 - /responses 多了 `content_filters`；回應被截斷時 `usage.output_tokens` 是 0。
 - 公司的 key 屬於 vip8 分組，只開了 Anthropic、OpenAI、Google 三家（Grok 等要另外申請）。
 - Gemini 原生要走 `/v1/models/{model}:generateContent`；`/v1beta` 會回
-  `failed to decode credentials file`。`/v1` 也常回同一個 500（見上面的下一步 3），偶爾 429，每步要 5～70 秒。
+  `failed to decode credentials file`。`/v1` 也常回同一個 500（見上面的下一步 2），偶爾 429，每步要 5～70 秒。
 - **沒驗證到**：mixroute /messages 的上下文超長錯誤長怎樣，所以 `isContextTooLong`
   在 mixroute 上能不能抓到還不確定；prompt caching 在 mixroute 上有沒有真的命中。
 
