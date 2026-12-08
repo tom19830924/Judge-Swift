@@ -3,7 +3,7 @@ import PackageDescription
 
 /// 共用的編譯設定：啟用新版併發的漸進式規則
 let shared: [SwiftSetting] = [
-    .enableUpcomingFeature("ApproachableConcurrency"),
+    .enableUpcomingFeature("ApproachableConcurrency")
 ]
 
 let package = Package(
@@ -19,6 +19,8 @@ let package = Package(
         .library(name: "HTTPKit", targets: ["HTTPKit"]),
         .library(name: "SQLiteKit", targets: ["SQLiteKit"]),
         .library(name: "AnthropicKit", targets: ["AnthropicKit"]),
+        .library(name: "OpenAIKit", targets: ["OpenAIKit"]),
+        .library(name: "GeminiKit", targets: ["GeminiKit"]),
         .library(name: "TelegramKit", targets: ["TelegramKit"]),
     ],
     targets: [
@@ -32,13 +34,17 @@ let package = Package(
 
         // ---- 外部服務的 SDK：各自獨立，不知道 Judge 的存在 ----
         .target(name: "AnthropicKit", dependencies: ["Foundry", "HTTPKit"], swiftSettings: shared),
+        .target(name: "OpenAIKit", dependencies: ["Foundry", "HTTPKit"], swiftSettings: shared),
+        .target(name: "GeminiKit", dependencies: ["Foundry", "HTTPKit"], swiftSettings: shared),
         .target(name: "TelegramKit", dependencies: ["Foundry", "HTTPKit"], swiftSettings: shared),
 
         // ---- Judge 本體：裡面用資料夾分 Core / Runtime / Adapters ----
         // Adapters 負責把外部 SDK 接到 Core 的協定上，SDK 本身不用認識 Judge
         .target(
             name: "JudgeKit",
-            dependencies: ["Foundry", "HTTPKit", "SQLiteKit", "AnthropicKit", "TelegramKit"],
+            dependencies: [
+                "Foundry", "HTTPKit", "SQLiteKit", "AnthropicKit", "OpenAIKit", "GeminiKit", "TelegramKit",
+            ],
             swiftSettings: shared,
         ),
         // 進入點，只負責呼叫 JudgeKit。邏輯放 library 才測得到，所以這裡只有幾行。
@@ -46,13 +52,18 @@ let package = Package(
 
         // ---- 測試 ----
         // 測試用的假物件（假的 HTTP 傳輸、假的通訊軟體和模型）
-        .target(name: "TestSupport", dependencies: ["Foundry", "HTTPKit", "JudgeKit"], swiftSettings: shared),
+        .target(
+            name: "TestSupport", dependencies: ["Foundry", "HTTPKit", "JudgeKit"], swiftSettings: shared),
 
         .testTarget(name: "FoundryTests", dependencies: ["Foundry"], swiftSettings: shared),
         .testTarget(name: "HTTPKitTests", dependencies: ["HTTPKit", "TestSupport"], swiftSettings: shared),
         .testTarget(name: "SQLiteKitTests", dependencies: ["SQLiteKit"], swiftSettings: shared),
         .testTarget(
             name: "AnthropicKitTests", dependencies: ["AnthropicKit", "TestSupport"], swiftSettings: shared),
+        .testTarget(
+            name: "OpenAIKitTests", dependencies: ["OpenAIKit", "TestSupport"], swiftSettings: shared),
+        .testTarget(
+            name: "GeminiKitTests", dependencies: ["GeminiKit", "TestSupport"], swiftSettings: shared),
         .testTarget(
             name: "TelegramKitTests", dependencies: ["TelegramKit", "TestSupport"], swiftSettings: shared),
         .testTarget(name: "JudgeKitTests", dependencies: ["JudgeKit", "TestSupport"], swiftSettings: shared),
