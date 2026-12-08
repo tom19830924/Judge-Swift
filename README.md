@@ -49,6 +49,8 @@ swift run judge run <代理人名稱>
 - `providers`：一個 provider 是一個閘道（網址加一把 key）。key 照 `id` 去 `.env` 找
   `<ID 大寫>_API_KEY`，例如 `MIXROUTE_API_KEY`。
 - `models`：這個閘道上可以用的模型。**第一個 provider 的第一個模型是預設**，其他的用 `/model` 換。
+- `auth`（可省略）：寫 `"chatgpt"` 就改用 ChatGPT 帳號（月費訂閱）登入，不用 key、`baseURL` 也可以省略，
+  模型的 `api` 填 `openai`。登入見下面的「ChatGPT 訂閱」。
 - `api`：這個模型走哪種 API 格式，每個模型都要寫：
   - `anthropic` — Anthropic Messages（`/v1/messages`）
   - `openai` — OpenAI Responses（`/v1/responses`）
@@ -69,6 +71,25 @@ swift run judge run <代理人名稱>
 
 推理摘要會寫進 log。推理會存進對話紀錄：同一個 provider 加同一個模型時原樣送回，
 模型才讀得到自己之前怎麼想的；換了模型就只送對話內容，別家的推理不送。設計見 `docs/schema.md`。
+
+### ChatGPT 訂閱
+
+沒有 OpenAI API key、只有 ChatGPT 月費訂閱的話，用帳號登入：
+
+```json
+{ "id": "chatgpt", "auth": "chatgpt", "models": [{ "model": "gpt-6.1-sol", "api": "openai" }] }
+```
+
+```
+judge login <代理人名稱>                     # 設定檔裡只有一個 auth 是 chatgpt 的 provider 時
+judge login <代理人名稱> --provider chatgpt  # 有好幾個時指定是哪一個
+```
+
+照畫面打開網址、輸入代碼、登入 ChatGPT，完成後 token 存在代理人資料夾的 `<provider id>.auth.json`
+（不要進版控）。之後程式會自己換新 token，不用重複登入；judge 正在跑時重新登入也不用重啟。
+
+這是 OpenAI 給 Codex 用的登入和端點，不是公開的 API，OpenAI 隨時可能改；用的是訂閱方案的額度。
+訂閱額度能不能給第三方程式用，請自己確認 OpenAI 的使用條款。
 
 `allowedUserIds` 可以寫成 `"1,2"`、`1` 或 `[1, 2]`。
 
