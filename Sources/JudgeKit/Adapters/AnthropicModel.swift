@@ -187,59 +187,29 @@ public struct AnthropicModel: ModelClient {
     }
 }
 
-/// 用 Anthropic Messages API 的服務商定義。
-/// 新增同格式的閘道只要在這裡多一項，不用改組裝的程式。
-public enum AnthropicProviders {
-    public static let anthropic = ProviderDefinition(
+/// Anthropic Messages 格式（`/v1/messages`），設定檔的 `api` 填 `anthropic`。
+/// Anthropic 官方和相容的閘道（mixroute）都用這個，網址和 key 由 provider 決定。
+public enum AnthropicAPI {
+    public static let definition = ModelAPI(
         id: "anthropic",
-        displayName: "Anthropic",
-        fields: [
-            SettingField(
-                key: "ANTHROPIC_API_KEY", label: "Anthropic API key", secret: true,
-                hint: "在 console.anthropic.com 取得"),
-            SettingField(key: "baseURL", label: "API 網址", defaultValue: "https://api.anthropic.com"),
-            SettingField(key: "model", label: "模型", defaultValue: "claude-sonnet-4-5"),
-        ] + optionalFields,
-        create: {
-            try makeModel($0, provider: "anthropic", apiKeyName: "ANTHROPIC_API_KEY", owner: "Anthropic")
-        },
+        displayName: "Anthropic Messages",
+        options: [
+            SettingField(key: "thinking", label: "推理開關", required: false),
+            SettingField(key: "effort", label: "推理力度", required: false),
+            SettingField(key: "promptCache", label: "prompt caching", required: false),
+        ],
+        create: { try makeModel($0) },
     )
 
-    public static let mixroute = ProviderDefinition(
-        id: "mixroute",
-        displayName: "mixroute（Anthropic Messages 相容閘道）",
-        fields: [
-            SettingField(key: "MIXROUTE_API_KEY", label: "mixroute API key", secret: true),
-            SettingField(key: "baseURL", label: "API 網址", defaultValue: "https://api.mixroute.ai"),
-            SettingField(key: "model", label: "模型", defaultValue: "claude-opus-5"),
-        ] + optionalFields,
-        create: { try makeModel($0, provider: "mixroute", apiKeyName: "MIXROUTE_API_KEY", owner: "mixroute") },
-    )
-
-    public static let all: [ProviderDefinition] = [anthropic, mixroute]
-
-    /// 兩家共用的選填設定，對應 ``AnthropicSettings`` 的選填欄位
-    static let optionalFields = [
-        SettingField(key: "thinking", label: "推理開關", required: false),
-        SettingField(key: "effort", label: "推理力度", required: false),
-        SettingField(key: "promptCache", label: "prompt caching", required: false),
-    ]
-
-    static func makeModel(
-        _ settings: Settings, provider: String, apiKeyName: String, owner: String
-    ) throws -> AnthropicModel {
-        let options = try settings.decode(AnthropicSettings.self, owner: owner)
-        let client = AnthropicClient(
-            baseURL: options.baseURL,
-            apiKey: try settings.require(apiKeyName),
-            model: options.model,
-        )
+    static func makeModel(_ endpoint: ModelEndpoint) throws -> AnthropicModel {
+        let options = try endpoint.options.decode(AnthropicOptions.self, owner: endpoint.label)
         return AnthropicModel(
-            client: client,
-            provider: provider,
+            client: AnthropicClient(
+                baseURL: endpoint.baseURL, apiKey: endpoint.apiKey, model: endpoint.model),
+            provider: endpoint.provider,
             promptCache: options.promptCache ?? true,
             thinking: options.thinking,
-            effort: try options.effort.map { try effort($0, owner: owner) },
+            effort: try options.effort.map { try effort($0, owner: endpoint.label) },
         )
     }
 
@@ -253,10 +223,8 @@ public enum AnthropicProviders {
     }
 }
 
-/// Anthropic 相容服務商在 config.json 的 settings。API key 不在這裡，從 .env 拿。
-struct AnthropicSettings: Decodable {
-    var baseURL: String
-    var model: String
+/// Anthropic 格式的模型在設定檔裡能帶的參數，全部選填
+struct AnthropicOptions: Decodable {
     /// true 開推理、false 關推理；不寫就不送，交給模型預設（Opus 5 之後預設是開的）
     var thinking: Bool?
     /// low / medium / high / xhigh / max；不寫就不送，交給模型預設

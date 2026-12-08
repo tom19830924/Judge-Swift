@@ -11,7 +11,8 @@ import Foundry
 /// 收訊息的決定都在 actor 裡同步做完，中間沒有 `await`：
 /// 否則兩則連打的訊息可能被拆成兩批，或是排隊的順序跟收到的順序對不上。
 public actor Agent: TurnHost {
-    let model: any ModelClient
+    /// 每個聊天室目前用哪個模型。一輪開始時才讀，`/model` 換掉後下一輪生效
+    let models: ModelSelection
     let channel: any Channel
     let conversations: Conversations
     let runner: TurnRunner
@@ -50,7 +51,7 @@ public actor Agent: TurnHost {
     }
 
     public init(
-        model: any ModelClient,
+        models: ModelSelection,
         channel: any Channel,
         store: SessionStore,
         tools: [any Tool] = [],
@@ -62,15 +63,33 @@ public actor Agent: TurnHost {
     ) {
         let conversations = Conversations(store: store)
         let typing = TypingIndicator(channel: channel, interval: typingInterval)
-        self.model = model
+        self.models = models
         self.channel = channel
         self.conversations = conversations
         self.typing = typing
         self.runner = TurnRunner(
-            model: model, channel: channel, conversations: conversations, tools: tools,
+            models: models, channel: channel, conversations: conversations, tools: tools,
             systemPrompt: systemPrompt, maxSteps: maxSteps, typing: typing, logger: logger)
         self.statusTick = statusTick
         self.logger = logger
+    }
+
+    /// 只有一個模型的代理人（測試用得最多）
+    public init(
+        model: any ModelClient,
+        channel: any Channel,
+        store: SessionStore,
+        tools: [any Tool] = [],
+        maxSteps: Int = Config.defaultMaxSteps,
+        typingInterval: Duration = .seconds(4),
+        statusTick: Duration = Agent.statusTick,
+        logger: Logger = .standard,
+        systemPrompt: @escaping @Sendable () -> String,
+    ) {
+        self.init(
+            models: ModelSelection(catalog: ModelCatalog(single: model)), channel: channel, store: store,
+            tools: tools, maxSteps: maxSteps, typingInterval: typingInterval, statusTick: statusTick,
+            logger: logger, systemPrompt: systemPrompt)
     }
 
     // MARK: - 收訊息
@@ -197,7 +216,7 @@ public actor Agent: TurnHost {
         await CommandRouter.standard.run(
             command,
             context: CommandContext(
-                chatID: chatID, conversations: conversations, channel: channel, model: model,
+                chatID: chatID, conversations: conversations, channel: channel, models: models,
                 typing: typing))
     }
 

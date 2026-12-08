@@ -170,23 +170,50 @@ extension Settings {
     }
 }
 
-/// 一個模型服務商的定義：叫什麼、需要哪些設定、怎麼建立用戶端。
-/// 新增服務商＝寫一個這種定義，再登記到清單，不用改組裝的程式。
-public struct ProviderDefinition: Sendable {
+/// 一種模型 API 格式的定義：叫什麼、模型能帶哪些參數、怎麼建立用戶端。
+/// 設定檔裡每個模型的 `api` 就是這裡的 `id`。
+///
+/// 依「格式」分而不是依「閘道」分：同一個閘道可以同時提供好幾種格式（mixroute 就是），
+/// 而同一種格式也有很多家在提供（DeepSeek 也有 Anthropic 格式的端點）。
+/// 新增一種格式＝寫一個這種定義，再登記到 ``Registry``，不用改組裝的程式。
+public struct ModelAPI: Sendable {
     public var id: String
     public var displayName: String
-    public var fields: [SettingField]
-    public var create: @Sendable (Settings) throws -> any ModelClient
+    /// 模型可以帶的參數，全部選填。清單外的 key 會被當成打錯字報出來
+    public var options: [SettingField]
+    public var create: @Sendable (ModelEndpoint) throws -> any ModelClient
 
     public init(
-        id: String, displayName: String, fields: [SettingField],
-        create: @escaping @Sendable (Settings) throws -> any ModelClient,
+        id: String, displayName: String, options: [SettingField],
+        create: @escaping @Sendable (ModelEndpoint) throws -> any ModelClient,
     ) {
         self.id = id
         self.displayName = displayName
-        self.fields = fields
+        self.options = options
         self.create = create
     }
+}
+
+/// 建一個模型用戶端需要的全部東西：哪個閘道、網址、key、模型和它的參數
+public struct ModelEndpoint: Sendable {
+    /// 設定檔的 provider id，用戶端要標在它產生的訊息上
+    public var provider: String
+    public var baseURL: String
+    public var apiKey: String
+    public var model: String
+    /// 已經對照過 ``ModelAPI/options``，只剩認得的 key
+    public var options: Settings
+
+    public init(provider: String, baseURL: String, apiKey: String, model: String, options: Settings = [:]) {
+        self.provider = provider
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.model = model
+        self.options = options
+    }
+
+    /// 錯誤訊息裡怎麼稱呼這個模型
+    public var label: String { "\(provider) / \(model)" }
 }
 
 /// 一個通訊軟體的定義。結構跟 ProviderDefinition 一樣。

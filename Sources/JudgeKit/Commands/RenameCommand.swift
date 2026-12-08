@@ -37,7 +37,8 @@ struct RenameCommand: ChatCommand {
         defer { typing.cancel() }
         let title: String
         do {
-            let response = try await context.model.complete(SessionTitle.request(for: history))
+            let model = await context.models.current(chatID: context.chatID).client
+            let response = try await model.complete(SessionTitle.request(for: history))
             title = SessionTitle.cleaned(response.text)
         } catch {
             await context.reply("取名失敗：\(error.readableMessage)")

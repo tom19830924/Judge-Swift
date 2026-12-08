@@ -9,10 +9,7 @@ struct RuntimeTests {
     /// 建一個完整的 judge 資料夾，回傳它的上層（就是「執行位置」）
     func withAgent(
         name: String = "demo",
-        config: String = #"""
-        {"provider":{"id":"mixroute","settings":{"model":"claude-test"}},
-         "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
-        """#,
+        config: String = RuntimeTests.config(),
         env: String = "MIXROUTE_API_KEY=K\nTELEGRAM_BOT_TOKEN=T\n",
         identity: String? = nil,
         _ body: (String) async throws -> Void,
@@ -29,11 +26,20 @@ struct RuntimeTests {
         try await body(cwd)
     }
 
-    @Test("組裝成功，banner 帶上代理人、通訊軟體和模型")
+    /// 設定檔：一個 mixroute provider，模型清單和其他欄位可以換
+    static func config(
+        models: String = #"[{"model":"claude-test","api":"anthropic"}]"#, extra: String = "",
+    ) -> String {
+        #"{"providers":[{"id":"mixroute","baseURL":"https://x","models":"# + models + #"}],"#
+            + #""channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}"# + extra + "}"
+    }
+
+    @Test("組裝成功，banner 帶上代理人、通訊軟體、預設模型和模型數")
     func preparesAgent() async throws {
-        try await withAgent { cwd in
+        let models = #"[{"model":"claude-test","api":"anthropic"},{"model":"claude-b","api":"anthropic"}]"#
+        try await withAgent(config: Self.config(models: models)) { cwd in
             let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
-            #expect(launch.banner.contains("Judge 已啟動：demo（Telegram × claude-test）"))
+            #expect(launch.banner.contains("Judge 已啟動：demo（Telegram × mixroute / claude-test，共 2 個模型）"))
             #expect(launch.banner.contains(cwd))
         }
     }
@@ -44,12 +50,7 @@ struct RuntimeTests {
             let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             #expect(launch.agent.maxSteps == Config.defaultMaxSteps)
         }
-        let config = #"""
-            {"provider":{"id":"mixroute","settings":{"model":"claude-test"}},
-             "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}},
-             "maxSteps":80}
-            """#
-        try await withAgent(config: config) { cwd in
+        try await withAgent(config: Self.config(extra: #","maxSteps":80"#)) { cwd in
             let launch = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             #expect(launch.agent.maxSteps == 80)
         }
@@ -107,18 +108,14 @@ struct RuntimeTests {
                 _ = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
                 Issue.record("應該要丟錯")
             } catch let error as MissingSettings {
-                #expect(error.message.contains("API key"))
+                #expect(error.message.contains("MIXROUTE_API_KEY"))
             }
         }
     }
 
-    @Test("不認識的服務商會報錯")
-    func rejectsUnknownProvider() async throws {
-        let config = #"""
-            {"provider":{"id":"nope","settings":{}},
-             "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
-            """#
-        try await withAgent(config: config) { cwd in
+    @Test("不認識的 api 會報錯")
+    func rejectsUnknownAPI() async throws {
+        try await withAgent(config: Self.config(models: #"[{"model":"m","api":"nope"}]"#)) { cwd in
             await #expect(throws: UnknownComponent.self) {
                 _ = try await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             }
@@ -178,11 +175,7 @@ struct RuntimeTests {
 
     @Test("設定壞掉而起不來時不會留下鎖")
     func releasesLockWhenPrepareFails() async throws {
-        let config = #"""
-            {"provider":{"id":"nope","settings":{}},
-             "channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}
-            """#
-        try await withAgent(config: config) { cwd in
+        try await withAgent(config: Self.config(models: #"[{"model":"m","api":"nope"}]"#)) { cwd in
             _ = try? await Runtime.prepare(arguments: ["demo"], cwd: cwd, logger: .silent)
             #expect(!FileManager.default.fileExists(atPath: cwd + "/.judge/agents/demo/judge.pid"))
         }

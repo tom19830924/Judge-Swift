@@ -12,18 +12,39 @@ struct ConfigTests {
         try body(dir)
     }
 
-    @Test("讀得出 provider 和 channel 設定")
-    func loadsConfig() throws {
+    /// 最小的合法設定，測別的欄位時拿來改
+    static let minimal = #"""
+        {"providers":[{"id":"mixroute","baseURL":"https://x","models":[{"model":"m","api":"anthropic"}]}],
+        "channel":{"id":"telegram","settings":{}}}
+        """#
+
+    func load(_ json: String) throws -> Config {
+        var result: Config?
         try withTempDir { dir in
             let path = dir + "/config.json"
-            try
-                #"{"provider":{"id":"mixroute","settings":{"model":"m"}},"channel":{"id":"telegram","settings":{"allowedUserIds":"1"}}}"#
-                .write(toFile: path, atomically: true, encoding: .utf8)
-            let config = try Config.load(from: path)
-            #expect(config.provider.id == "mixroute")
-            #expect(config.provider.settings["model"] == "m")
-            #expect(config.channel.settings["allowedUserIds"] == "1")
+            try json.write(toFile: path, atomically: true, encoding: .utf8)
+            result = try Config.load(from: path)
         }
+        return try #require(result)
+    }
+
+    @Test("讀得出 providers、模型和 channel 設定，模型的其他欄位都是參數")
+    func loadsConfig() throws {
+        let config = try load(
+            #"""
+            {"providers":[{"id":"mixroute","baseURL":"https://api.mixroute.ai","models":[
+              {"model":"claude-opus-5","api":"anthropic","thinking":true,"effort":"high"},
+              {"model":"gpt-6.1-sol","api":"openai"}]}],
+            "channel":{"id":"telegram","settings":{"allowedUserIds":"1"}}}
+            """#)
+        let provider = try #require(config.providers.first)
+        #expect(provider.id == "mixroute")
+        #expect(provider.baseURL == "https://api.mixroute.ai")
+        #expect(provider.models.map(\.model) == ["claude-opus-5", "gpt-6.1-sol"])
+        #expect(provider.models[0].api == "anthropic")
+        #expect(provider.models[0].options == ["thinking": true, "effort": "high"])
+        #expect(provider.models[1].options.isEmpty)
+        #expect(config.channel.settings["allowedUserIds"] == "1")
     }
 
     @Test("寫出去再讀回來內容一樣")
@@ -31,10 +52,60 @@ struct ConfigTests {
         try withTempDir { dir in
             let path = dir + "/config.json"
             let config = Config(
-                provider: .init(id: "mixroute", settings: ["model": "m"]),
+                providers: [
+                    .init(
+                        id: "mixroute", baseURL: "https://x",
+                        models: [.init(model: "m", api: "anthropic", options: ["thinking": true])])
+                ],
                 channel: .init(id: "telegram", settings: ["allowedUserIds": "1"]))
             try config.save(to: path)
             #expect(try Config.load(from: path) == config)
+        }
+    }
+
+    @Test("模型少了 model 或 api 就報錯")
+    func requiresModelAndAPI() {
+        for broken in [#"{"api":"anthropic"}"#, #"{"model":"m"}"#] {
+            let json =
+                #"{"providers":[{"id":"p","baseURL":"https://x","models":["# + broken
+                + #"]}],"channel":{"id":"telegram","settings":{}}}"#
+            #expect(throws: RuntimeError.self) { try load(json) }
+        }
+    }
+
+    @Test("providers 是空的、id 重複、或 provider 沒有模型都報錯")
+    func rejectsBadProviders() {
+        let model = #"{"model":"m","api":"anthropic"}"#
+        let cases = [
+            #"[]"#,
+            #"[{"id":"p","baseURL":"https://x","models":[\#(model)]},{"id":"p","baseURL":"https://y","models":[\#(model)]}]"#,
+            #"[{"id":"p","baseURL":"https://x","models":[]}]"#,
+        ]
+        for providers in cases {
+            let json = #"{"providers":"# + providers + #","channel":{"id":"telegram","settings":{}}}"#
+            do {
+                _ = try load(json)
+                Issue.record("應該要丟錯：\(providers)")
+            } catch let error as RuntimeError {
+                #expect(error.message.contains("providers"))
+            } catch {
+                Issue.record("錯誤型別不對：\(error)")
+            }
+        }
+    }
+
+    @Test("舊格式的設定檔直接講怎麼改")
+    func explainsOldFormat() {
+        let json =
+            #"{"provider":{"id":"mixroute","settings":{"model":"m"}},"channel":{"id":"telegram","settings":{}}}"#
+        do {
+            _ = try load(json)
+            Issue.record("應該要丟錯")
+        } catch let error as RuntimeError {
+            #expect(error.message.contains("舊格式"))
+            #expect(error.message.contains("providers"))
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
         }
     }
 
@@ -42,7 +113,7 @@ struct ConfigTests {
     func defaultsMaxSteps() throws {
         try withTempDir { dir in
             let path = dir + "/config.json"
-            try #"{"provider":{"id":"mixroute","settings":{}},"channel":{"id":"telegram","settings":{}}}"#
+            try Self.minimal
                 .write(toFile: path, atomically: true, encoding: .utf8)
             let config = try Config.load(from: path)
             #expect(config.maxSteps == nil)
@@ -54,8 +125,7 @@ struct ConfigTests {
     func readsMaxSteps() throws {
         try withTempDir { dir in
             let path = dir + "/config.json"
-            try
-                #"{"provider":{"id":"mixroute","settings":{}},"channel":{"id":"telegram","settings":{}},"maxSteps":80}"#
+            try Self.minimal.replacingOccurrences(of: #""channel""#, with: #""maxSteps":80,"channel""#)
                 .write(toFile: path, atomically: true, encoding: .utf8)
             #expect(try Config.load(from: path).steps == 80)
         }
@@ -65,8 +135,7 @@ struct ConfigTests {
     func rejectsBadMaxSteps() throws {
         try withTempDir { dir in
             let path = dir + "/config.json"
-            try
-                #"{"provider":{"id":"mixroute","settings":{}},"channel":{"id":"telegram","settings":{}},"maxSteps":0}"#
+            try Self.minimal.replacingOccurrences(of: #""channel""#, with: #""maxSteps":0,"channel""#)
                 .write(toFile: path, atomically: true, encoding: .utf8)
             do {
                 _ = try Config.load(from: path)

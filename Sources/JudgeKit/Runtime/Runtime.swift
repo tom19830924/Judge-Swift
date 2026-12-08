@@ -68,11 +68,8 @@ public enum Runtime {
         var launched = false
         defer { if !launched { lock.release() } }
 
-        let provider = try Registry.provider(id: config.provider.id)
+        let catalog = try ModelCatalog.build(providers: config.providers, secrets: secrets)
         let channelKind = try Registry.channel(id: config.channel.id)
-        let model = try provider.create(
-            provider.fields.resolve(
-                stored: config.provider.settings, secrets: secrets, owner: provider.displayName))
         let channel = try channelKind.create(
             channelKind.fields.resolve(
                 stored: config.channel.settings, secrets: secrets, owner: channelKind.displayName),
@@ -82,11 +79,11 @@ public enum Runtime {
         let identityPath = paths.identity
         let channelName = channelKind.displayName
         // 機密不傳給子程序：指令跑起來的程式看不到 API key 和 bot token
-        let secretKeys = (provider.fields + channelKind.fields).filter(\.secret).map(\.key)
+        let secretKeys = catalog.secretKeys + channelKind.fields.filter(\.secret).map(\.key)
         let store = try await SessionStore(path: paths.db, logger: logger)
         let commands = ShellProcessRegistry()
         let agent = Agent(
-            model: model,
+            models: ModelSelection(catalog: catalog),
             channel: channel,
             store: store,
             tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys, registry: commands),
@@ -102,8 +99,9 @@ public enum Runtime {
             channel: channel,
             commands: commands,
             lock: lock,
-            // 啟動只報一行，確認跑起來了、用的是哪個代理人和模型
-            banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(model.model)）\n工作目錄：\(cwd)",
+            // 啟動只報一行，確認跑起來了、用的是哪個代理人和預設模型
+            banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(catalog.defaultOption.label)，"
+                + "共 \(catalog.options.count) 個模型）\n工作目錄：\(cwd)",
         )
     }
 

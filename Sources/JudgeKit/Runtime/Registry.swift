@@ -1,16 +1,23 @@
 import Foundation
 
-/// 有哪些模型服務商和通訊軟體可以用。
-/// 新增一個：在對應的 kit 寫好定義，再登記到這裡的清單。
+/// 有哪些模型 API 格式和通訊軟體可以用。
+/// 新增一個：在對應的轉接器寫好定義，再登記到這裡的清單。
 public enum Registry {
-    public static let providers: [ProviderDefinition] = AnthropicProviders.all
+    public static let apis: [ModelAPI] = [AnthropicAPI.definition]
     public static let channels: [ChannelDefinition] = [TelegramChannelProvider.definition]
 
-    public static func provider(id: String) throws -> ProviderDefinition {
-        guard let found = providers.first(where: { $0.id == id }) else {
-            throw UnknownComponent(kind: "模型服務商", id: id, available: providers.map(\.id))
+    /// 名稱先保留、還沒實作的格式。填了要講清楚是還沒做，不是打錯字。
+    ///
+    /// `openai-compatible`（/chat/completions）刻意先不做：通用端點送不回推理，
+    /// 各閘道的擴充也不一致。真的要接只有這種端點的服務時再做。
+    public static let reservedAPIs = ["openai-compatible"]
+
+    public static func api(id: String) throws -> ModelAPI {
+        if let found = apis.first(where: { $0.id == id }) { return found }
+        guard !reservedAPIs.contains(id) else {
+            throw RuntimeError.message("api「\(id)」還不支援。可用的有：\(apis.map(\.id).joined(separator: "、"))")
         }
-        return found
+        throw UnknownComponent(kind: "模型 API", id: id, available: apis.map(\.id))
     }
 
     public static func channel(id: String) throws -> ChannelDefinition {

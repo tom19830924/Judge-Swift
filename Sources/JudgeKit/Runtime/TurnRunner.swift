@@ -20,7 +20,9 @@ protocol TurnHost: Sendable {
 /// 一輪是「用戶發一批訊息 → 中間多次請求模型、跑工具 → 回覆用戶」，每一次請求模型叫一步。
 /// 中間的過程只留在對話紀錄裡，只有最後的文字會送給用戶。
 struct TurnRunner: Sendable {
-    let model: any ModelClient
+    /// 每個聊天室目前的模型。一輪開始時讀一次，整輪都用同一個：
+    /// 換模型的指令排在這一輪後面，不會換到一半
+    let models: ModelSelection
     let channel: any Channel
     let conversations: Conversations
     /// 模型能用的工具，用名稱查
@@ -44,11 +46,11 @@ struct TurnRunner: Sendable {
         + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
 
     init(
-        model: any ModelClient, channel: any Channel, conversations: Conversations, tools: [any Tool],
+        models: ModelSelection, channel: any Channel, conversations: Conversations, tools: [any Tool],
         systemPrompt: @escaping @Sendable () -> String, maxSteps: Int, typing: TypingIndicator,
         logger: Logger,
     ) {
-        self.model = model
+        self.models = models
         self.channel = channel
         self.conversations = conversations
         self.tools = Dictionary(tools.map { ($0.name, $0) }, uniquingKeysWith: { _, last in last })
@@ -77,8 +79,9 @@ struct TurnRunner: Sendable {
             try await conversations.startIfNeeded(chatID: chatID, firstText: texts.first ?? "")
             // 連續的用戶訊息在上下文裡會併成一則（``Conversations/append(_:chatID:usage:)``）
             for text in texts { try await conversations.append(.user(text), chatID: chatID) }
+            let model = await models.current(chatID: chatID).client
             let outcome = try await runSteps(
-                chatID: chatID, log: turnLog, status: status, stats: &stats, host: host)
+                chatID: chatID, model: model, log: turnLog, status: status, stats: &stats, host: host)
             await status.finish(outcome)
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started, newTokens: stats.newTokens)
@@ -105,7 +108,8 @@ struct TurnRunner: Sendable {
     /// 問模型，模型要用工具就執行再問，直到它給出最終回覆。
     /// 回傳怎麼收尾的，狀態訊息才能把「做完了」和「步數用完了」分開講。
     func runSteps(
-        chatID: String, log: TurnLog, status: TurnStatus, stats: inout TurnStats, host: some TurnHost,
+        chatID: String, model: any ModelClient, log: TurnLog, status: TurnStatus, stats: inout TurnStats,
+        host: some TurnHost,
     ) async throws -> TurnStatus.Outcome {
         for step in 1...max(maxSteps, 1) {
             // 中止要在這裡自己認出來，不能指望下面那兩個呼叫替我們發現：

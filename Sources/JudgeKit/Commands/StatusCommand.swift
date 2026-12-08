@@ -5,7 +5,7 @@ struct StatusCommand: ChatCommand {
     let spec = Command(name: "status", description: "看目前的模型和對話")
 
     func run(argument: String, context: CommandContext) async {
-        var lines = ["模型：\(context.model.model)"]
+        var lines = ["模型：\(await context.models.current(chatID: context.chatID).label)"]
         if let session = await context.conversations.current(chatID: context.chatID) {
             lines.append("目前這段：\(session.label)")
         } else {

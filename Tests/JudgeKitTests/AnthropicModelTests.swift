@@ -358,48 +358,24 @@ struct AnthropicModelTests {
     }
 }
 
-@Suite("Anthropic 服務商定義")
-struct AnthropicProvidersTests {
+@Suite("Anthropic API 定義")
+struct AnthropicAPITests {
+    /// 照設定檔的流程建：先對照參數清單，再建用戶端
     func makeModel(_ stored: Settings) throws -> AnthropicModel {
-        let provider = AnthropicProviders.mixroute
-        let settings = try provider.fields.resolve(
-            stored: stored, secrets: ["MIXROUTE_API_KEY": "K"], owner: "mixroute")
-        return try AnthropicProviders.makeModel(
-            settings, provider: "mixroute", apiKeyName: "MIXROUTE_API_KEY", owner: "mixroute")
+        let definition = AnthropicAPI.definition
+        let options = try definition.options.resolve(stored: stored, secrets: [:], owner: "mixroute / m")
+        let client = try definition.create(
+            ModelEndpoint(
+                provider: "mixroute", baseURL: "https://x", apiKey: "K", model: "m", options: options))
+        return try #require(client as? AnthropicModel)
     }
 
-    @Test("推理標的來源就是定義的 id：兩邊寫的字串要一致，不然讀回來永遠對不上")
-    func tagsWithDefinitionID() throws {
-        for (definition, keyName) in [
-            (AnthropicProviders.anthropic, "ANTHROPIC_API_KEY"),
-            (AnthropicProviders.mixroute, "MIXROUTE_API_KEY"),
-        ] {
-            let settings = try definition.fields.resolve(
-                stored: ["model": "m"], secrets: [keyName: "K"], owner: definition.displayName)
-            let model = try #require(try definition.create(settings) as? AnthropicModel)
-            #expect(model.provider == definition.id)
-        }
-    }
-
-    @Test("兩個定義都建得出模型")
-    func createsModels() throws {
-        for (provider, keyName) in [
-            (AnthropicProviders.anthropic, "ANTHROPIC_API_KEY"),
-            (AnthropicProviders.mixroute, "MIXROUTE_API_KEY"),
-        ] {
-            let settings = try provider.fields.resolve(
-                stored: ["model": "m"], secrets: [keyName: "K"], owner: provider.displayName)
-            #expect(try provider.create(settings).model == "m")
-        }
-    }
-
-    @Test("baseURL 有預設值，不填也能建")
-    func hasDefaultBaseUrl() throws {
-        let provider = AnthropicProviders.mixroute
-        let settings = try provider.fields.resolve(
-            stored: [:], secrets: ["MIXROUTE_API_KEY": "K"], owner: "mixroute")
-        #expect(settings["baseURL"]?.stringValue?.contains("mixroute") == true)
-        #expect(settings["model"]?.stringValue?.isEmpty == false)
+    @Test("用戶端標的是設定檔的 provider id，網址和模型照 provider 給的")
+    func usesEndpoint() throws {
+        let model = try makeModel([:])
+        #expect(model.provider == "mixroute")
+        #expect(model.model == "m")
+        #expect(model.client.baseURL == "https://x")
     }
 
     @Test("選填的設定沒寫時都不送，promptCache 預設開")
