@@ -120,3 +120,18 @@ extension JSONValue {
         objectValue?[key]
     }
 }
+
+// 跟型別互轉：同一份資料既要保留原文、又要解成型別來用時（例如 API 回覆存原文）
+extension JSONValue {
+    /// 解成指定的型別
+    /// - Throws: `DecodingError` 如果形狀對不上
+    public func decode<Value: Decodable>(as type: Value.Type = Value.self) throws -> Value {
+        try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(self))
+    }
+
+    /// 把可以編碼的值轉成 JSONValue
+    /// - Throws: `EncodingError` 如果編碼失敗
+    public init(encoding value: some Encodable) throws {
+        self = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value))
+    }
+}

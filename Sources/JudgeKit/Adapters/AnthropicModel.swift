@@ -4,12 +4,14 @@ import Foundry
 
 /// 把 Anthropic SDK 接到 Judge 的 ModelClient 協定上。
 /// 兩邊互不認識：SDK 只管 API 格式，Judge 只管代理人的概念，翻譯的工作在這裡。
+///
+/// 組歷史的規則（見 docs/schema.md）：同一個 provider、同一個模型產生的訊息用原文送回，
+/// 推理和簽章才完整；其他訊息用通用格式，別家的推理不送。
 public struct AnthropicModel: ModelClient {
     public var model: String { client.model }
     let client: AnthropicClient
-    /// config 的 provider id（anthropic、mixroute）。專屬資料（簽章）標這個，
-    /// 讀回來時也比對這個：簽章綁帳號，同樣是 /messages 格式、換了閘道就不認。
-    let provider: String
+    /// 設定檔的 provider id。簽章綁帳號：同樣是 /messages 格式，換了閘道就不認
+    public let provider: String
     /// 是否標記 prompt caching 斷點
     let promptCache: Bool
     /// true 開推理、false 關推理、nil 不送（交給模型預設）
@@ -58,14 +60,11 @@ public struct AnthropicModel: ModelClient {
     /// 快取斷點標在最後兩則用戶訊息的最後一塊：最後一則讓下一次請求讀得到整段對話，
     /// 倒數第二則是上一次請求的結尾，確保這次一定命中上次寫入的快取
     /// （Anthropic 只往回找 20 個 block，一次很多來回時可能找不到）。
-    ///
-    /// 推理塊不管推理開不開都原樣送回：關掉推理時帶著舊推理，API 一樣接受（實測過），
-    /// 而模型讀得到自己之前怎麼想的。
     func messages(_ messages: [Message], promptCache: Bool) -> [AnthropicMessage] {
         let userIndexes = messages.indices.filter { messages[$0].role == .user }
         let marked = Set(promptCache ? userIndexes.suffix(2) : [])
         return messages.enumerated().compactMap { index, message in
-            var content = message.content.compactMap(block)
+            var content = blocks(of: message)
             // 推理塊送不出去時可能整則變空（例如別家產的、只有推理的訊息）。
             // 空 content 會被 API 拒絕，整則不送；前後同角色的訊息 API 會自己合併
             guard !content.isEmpty else { return nil }
@@ -77,35 +76,75 @@ public struct AnthropicModel: ModelClient {
         }
     }
 
-    /// 翻成線路格式。回 nil 表示這塊不送出去。
-    func block(_ block: ContentBlock) -> AnthropicContentBlock? {
-        switch block {
-        case .text(let text):
-            return .text(text)
-        case .toolCall(let call):
-            return .toolUse(id: call.id, name: call.name, input: .object(call.input))
-        case .toolResult(let result):
-            return .toolResult(toolUseID: result.callID, content: result.content, isError: result.isError)
-        case .reasoning(let reasoning):
-            // 推理只有在同一個閘道、同一個模型產的才送：簽章綁帳號也綁模型。
-            // 送不了就只剩通用部分，而推理的通用部分（摘要文字）不該當成對話內容送出去
-            guard let extra = reasoning.extra, extra.usable(provider: provider, model: model),
-                let signature = extra.data[Self.signatureKey]?.stringValue
-            else { return nil }
-            return .thinking(reasoning.text, signature: signature)
+    /// 一則訊息翻成線路格式：自己產的用原文，其他的用通用格式
+    func blocks(of message: Message) -> [AnthropicContentBlock] {
+        guard let raw = message.rawBlocks(provider: provider, model: model) else {
+            return message.content.compactMap(Self.block)
+        }
+        return zip(message.content, raw).compactMap { block, raw in
+            raw.flatMap(Self.replay) ?? Self.block(block)
         }
     }
 
+    /// 原文送回去。只拿 API 要的欄位（解成型別時不認得的欄位會掉），
+    /// 推理少了簽章、被遮掉的推理少了 data 都送不回去，改走通用格式
+    static func replay(_ raw: JSONValue) -> AnthropicContentBlock? {
+        guard var block = try? raw.decode(as: AnthropicContentBlock.self) else { return nil }
+        block.cacheControl = nil
+        switch block.type {
+        case "thinking": return block.signature == nil ? nil : block
+        case "redacted_thinking": return block.data == nil ? nil : block
+        case "text": return block.text?.isEmpty == false ? block : nil
+        default: return block
+        }
+    }
+
+    /// 通用格式翻成線路格式。回 nil 表示這塊不送出去。
+    ///
+    /// 推理不送：簽章只有原廠認得，而推理的摘要文字不該當成對話內容送出去，
+    /// 否則模型會以為那是自己說過的話。工具 id 照 Anthropic 的規則轉（別家的 id 可能不合格）。
+    static func block(_ block: ContentBlock) -> AnthropicContentBlock? {
+        switch block {
+        case .text(let text):
+            // 空文字塊會被拒絕。別家可能留下空的文字（例如 Gemini 掛簽章用的）
+            return text.isEmpty ? nil : .text(text)
+        case .toolCall(let call):
+            return .toolUse(id: toolID(call.id), name: call.name, input: .object(call.input))
+        case .toolResult(let result):
+            return .toolResult(
+                toolUseID: toolID(result.callID), content: result.content, isError: result.isError)
+        case .reasoning:
+            return nil
+        }
+    }
+
+    /// Anthropic 的工具 id 只接受英數字、`_`、`-`，最長 64 字。
+    /// 別家的 id 照這個規則轉；呼叫和結果用同一個規則，轉完還是配得起來。
+    /// 本來就合格的 id 轉完不變（pi、OpenCode 都這樣做）。
+    static func toolID(_ id: String) -> String {
+        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return String(String(id.map { allowed.contains($0) ? $0 : "_" }).prefix(64))
+    }
+
     func response(from response: AnthropicResponse) -> ModelResponse {
-        ModelResponse(
-            content: response.content.compactMap(contentBlock),
+        var content: [ContentBlock] = []
+        var raw: [JSONValue?] = []
+        for (wire, original) in zip(response.content, response.rawContent) {
+            guard let block = contentBlock(from: wire) else { continue }
+            content.append(block)
+            raw.append(original)
+        }
+        return ModelResponse(
+            content: content,
+            raw: raw,
             stopReason: Self.stopReason(from: response.stopReason),
             rawStopReason: response.stopReason,
             usage: Self.usage(from: response.usage),
         )
     }
 
-    /// 回應只會有 text、tool_use 和 thinking；欄位不齊或不認得的型別直接略過，不要讓整則回應壞掉
+    /// 回應只會有 text、tool_use、thinking 和 redacted_thinking；
+    /// 欄位不齊或不認得的型別直接略過，不要讓整則回應壞掉
     func contentBlock(from wire: AnthropicContentBlock) -> ContentBlock? {
         switch wire.type {
         case "text":
@@ -115,21 +154,15 @@ public struct AnthropicModel: ModelClient {
             guard let id = wire.id, let name = wire.name else { return nil }
             return .toolCall(ToolCall(id: id, name: name, input: wire.input?.objectValue ?? [:]))
         case "thinking":
-            // 沒有簽章就送不回去，留著只是佔位子
-            guard let signature = wire.signature else { return nil }
-            // 標的是設定裡的模型名稱，不是回應的 model 欄位：讀回來時比對的也是設定
-            return .reasoning(
-                Reasoning(
-                    text: wire.thinking ?? "",
-                    extra: BlockExtra(
-                        provider: provider, model: model, data: [Self.signatureKey: .string(signature)])))
+            // 簽章在原文裡，送回去時從原文拿
+            return .reasoning(Reasoning(text: wire.thinking ?? ""))
+        case "redacted_thinking":
+            // 看不到內容，通用的那份只留一塊空的推理佔位置，加密的 data 在原文裡
+            return .reasoning(Reasoning(text: ""))
         default:
             return nil
         }
     }
-
-    /// 簽章在 ``BlockExtra/data`` 裡的 key
-    static let signatureKey = "signature"
 
     static func stopReason(from raw: String?) -> StopReason {
         switch raw {

@@ -42,7 +42,7 @@ struct AgentTests {
         await agent.drain()
 
         let second = try #require(await model.requests.last)
-        #expect(second.messages == [.user("A"), .assistant("一"), .user("B")])
+        #expect(second.messages.untagged == [.user("A"), .assistant("一"), .user("B")])
     }
 
     @Test("不同聊天室的歷史互不干擾")
@@ -154,6 +154,7 @@ struct AgentTests {
 
 /// 回應前先卡一段時間的模型，用來觀察「等模型回應」期間的狀態訊息
 private struct SlowModel: ModelClient {
+    let provider = "fake"
     let model = "slow-model"
     let delay: Duration
 
@@ -185,7 +186,7 @@ struct AgentSessionTests {
         let recent = try await store.recentSessions(chatID: "1", limit: 10)
         #expect(recent.count == 1)
         #expect(recent[0].title == "幫我看一下程式")
-        #expect(try await store.messages(of: recent[0].id) == [.user("幫我看一下程式"), .assistant("你好")])
+        #expect(try await store.messages(of: recent[0].id).untagged == [.user("幫我看一下程式"), .assistant("你好")])
     }
 
     @Test("重啟後接回每個聊天室最近的對話，並通知用戶")
@@ -210,7 +211,7 @@ struct AgentSessionTests {
         // 接回來的上下文要能繼續用
         await restarted.handleMessage(IncomingMessage.typed(chatID: "1", text: "丙"))
         await restarted.drain()
-        #expect(await model.requests[0].messages == [.user("甲"), .assistant("一"), .user("丙")])
+        #expect(await model.requests[0].messages.untagged == [.user("甲"), .assistant("一"), .user("丙")])
     }
 
     @Test("沒有舊對話時重啟不發任何訊息")

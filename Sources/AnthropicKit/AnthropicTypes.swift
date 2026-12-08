@@ -24,6 +24,8 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
     public var thinking: String?
     /// thinking：這段推理的簽章。下一次請求要原樣帶回，API 才認。
     public var signature: String?
+    /// redacted_thinking：被安全系統遮掉的推理，加密過的內容，要原樣帶回
+    public var data: String?
     /// 標了就是快取斷點，到這裡為止的內容會被快取
     public var cacheControl: AnthropicCacheControl?
 
@@ -38,6 +40,7 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         isError: Bool? = nil,
         thinking: String? = nil,
         signature: String? = nil,
+        data: String? = nil,
         cacheControl: AnthropicCacheControl? = nil,
     ) {
         self.type = type
@@ -50,6 +53,7 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         self.isError = isError
         self.thinking = thinking
         self.signature = signature
+        self.data = data
         self.cacheControl = cacheControl
     }
 
@@ -78,6 +82,11 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         AnthropicContentBlock(type: "thinking", thinking: thinking, signature: signature)
     }
 
+    /// 被遮掉的推理塊。`data` 要跟當初收到的一模一樣。
+    public static func redactedThinking(data: String) -> Self {
+        AnthropicContentBlock(type: "redacted_thinking", data: data)
+    }
+
     enum CodingKeys: String, CodingKey {
         case type
         case text
@@ -89,6 +98,7 @@ public struct AnthropicContentBlock: Codable, Sendable, Hashable {
         case isError = "is_error"
         case thinking
         case signature
+        case data
         case cacheControl = "cache_control"
     }
 }
@@ -248,14 +258,31 @@ public struct AnthropicUsage: Decodable, Sendable, Hashable {
 
 public struct AnthropicResponse: Decodable, Sendable {
     public var content: [AnthropicContentBlock]
+    /// 每個區塊收到時的原文，`rawContent[i]` 對應 `content[i]`。
+    /// 型別只認得用得到的欄位，原文連不認得的欄位都留著，要完整保存時用這個。
+    public var rawContent: [JSONValue]
     /// end_turn、max_tokens、tool_use… 原樣保留，呼叫端自己解讀
     public var stopReason: String?
     public var usage: AnthropicUsage?
 
-    public init(content: [AnthropicContentBlock], stopReason: String? = nil, usage: AnthropicUsage? = nil) {
+    /// 沒給 `rawContent` 的話從 `content` 編回去
+    public init(
+        content: [AnthropicContentBlock], rawContent: [JSONValue]? = nil, stopReason: String? = nil,
+        usage: AnthropicUsage? = nil,
+    ) {
         self.content = content
+        self.rawContent = rawContent ?? content.map { (try? JSONValue(encoding: $0)) ?? .null }
         self.stopReason = stopReason
         self.usage = usage
+    }
+
+    /// 內容先解成原文，再從原文解成型別，兩份才保證一一對應
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        rawContent = try container.decodeIfPresent([JSONValue].self, forKey: .content) ?? []
+        content = try rawContent.map { try $0.decode(as: AnthropicContentBlock.self) }
+        stopReason = try container.decodeIfPresent(String.self, forKey: .stopReason)
+        usage = try container.decodeIfPresent(AnthropicUsage.self, forKey: .usage)
     }
 
     /// 把所有文字塊接起來

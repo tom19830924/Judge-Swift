@@ -52,7 +52,7 @@ struct ResumeCommandTests {
         await send(agent, "丙")
 
         #expect(await channel.sentTexts.contains { $0.contains("已切換到：「甲」") })
-        #expect(await model.requests[2].messages == [.user("甲"), .assistant("一"), .user("丙")])
+        #expect(await model.requests[2].messages.untagged == [.user("甲"), .assistant("一"), .user("丙")])
     }
 
     @Test("/resume 給不存在的編號會講清楚")

@@ -60,4 +60,23 @@ struct JSONValueTests {
         let data = try encoder.encode(JSONValue.object(["b": .int(2), "a": .string("x")]))
         #expect(String(decoding: data, as: UTF8.self) == #"{"a":"x","b":2}"#)
     }
+
+    @Test("可以解成型別，也可以從型別轉回來")
+    func convertsToAndFromTypes() throws {
+        struct Point: Codable, Equatable {
+            var x: Int
+            var label: String
+        }
+        let value: JSONValue = ["x": 3, "label": "a", "extra": true]
+        #expect(try value.decode(as: Point.self) == Point(x: 3, label: "a"))
+        #expect(try JSONValue(encoding: Point(x: 1, label: "b")) == ["x": 1, "label": "b"])
+    }
+
+    @Test("形狀對不上時丟錯")
+    func decodeMismatchThrows() {
+        struct Point: Decodable {
+            var x: Int
+        }
+        #expect(throws: DecodingError.self) { try JSONValue.string("x").decode(as: Point.self) }
+    }
 }

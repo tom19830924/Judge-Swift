@@ -51,7 +51,6 @@ extension ContentBlock: Codable {
             try container.encode(result.content, forKey: .content)
             try container.encode(result.isError, forKey: .isError)
         case .reasoning(let reasoning):
-            // 只寫通用的部分。extra 是服務商專屬的，存在 block_extras 表，讀回時再掛上
             try container.encode(Kind.reasoning, forKey: .type)
             try container.encode(reasoning.id, forKey: .id)
             try container.encode(reasoning.text, forKey: .text)
@@ -86,54 +85,25 @@ extension ContentBlock: Codable {
 }
 
 /// 模型在正式回答前產生的一段推理。各家叫法不同（Anthropic 叫 thinking、
-/// OpenAI 叫 reasoning），共通點是：有一段看得懂的文字，外加只有那家認得的資料。
+/// OpenAI 叫 reasoning、Gemini 叫 thought），共通點是有一段看得懂的文字。
 ///
-/// 拆成兩半存：`id` 和 `text` 是通用的，換服務商也讀得懂（log、介面用得上），
-/// 並記住推理在訊息裡的位置；`extra` 是專屬資料，只在同一個服務商、同一個模型時才送回去。
-/// 推理文字是空的也要留著這一塊（新模型預設不顯示推理），專屬資料靠它才知道插回哪裡。
-///
-/// 為什麼要送回去：API 是無狀態的，送回去模型才讀得到自己之前怎麼想的。
-/// 不送不會出錯（實測過），送了就要原樣，改了專屬資料會被拒絕。
+/// 這裡只放通用的部分：`text` 換服務商也讀得懂（log、介面用得上）。
+/// 簽章、加密推理這些只有原廠認得的資料在 ``Message/raw``，
+/// 只有同一個 provider、同一個模型時才送回去（見 ``Message/rawBlocks(provider:model:)``）。
+/// 推理文字是空的也要留著這一塊（新模型預設不顯示推理），原文靠它的位置對回來。
 public struct Reasoning: Sendable, Hashable {
-    /// 我們自己給的 id，``BlockExtra`` 靠它對回來。不是服務商給的 id。
+    /// 我們自己給的 id，不是服務商給的
     public var id: String
     /// 看得懂的推理文字（摘要）。可能是空的
     public var text: String
-    /// 產生它的服務商才看得懂的資料。從別處讀回來、或那家沒給時是 nil
-    public var extra: BlockExtra?
 
-    public init(id: String = Reasoning.makeID(), text: String, extra: BlockExtra? = nil) {
+    public init(id: String = Reasoning.makeID(), text: String) {
         self.id = id
         self.text = text
-        self.extra = extra
     }
 
     public static func makeID() -> String {
         "rsn_" + UUID().uuidString.lowercased()
-    }
-}
-
-/// 某一塊內容上、只有產生它的服務商才看得懂的資料，例如 Anthropic 的 signature、
-/// OpenAI 的加密推理。不進通用的訊息內容，另外存在 block_extras 表。
-public struct BlockExtra: Sendable, Hashable {
-    /// config 的 provider id（mixroute、anthropic）。看閘道不看廠商：
-    /// 簽章綁帳號，同樣是 Anthropic 的模型，換了帳號就不認。
-    public var provider: String
-    /// 產生它的模型。推理資料通常只有同一個模型讀得懂
-    public var model: String
-    /// 原樣保存、原樣送回，我們不解讀內容
-    public var data: [String: JSONValue]
-
-    public init(provider: String, model: String, data: [String: JSONValue]) {
-        self.provider = provider
-        self.model = model
-        self.data = data
-    }
-
-    /// 現在接的服務商和模型能不能用這份資料。兩個都要一樣：
-    /// 換了其中一個，最保險的做法是只送通用部分。
-    public func usable(provider: String, model: String) -> Bool {
-        self.provider == provider && self.model == model
     }
 }
 
@@ -164,7 +134,10 @@ public struct ToolResult: Sendable, Hashable, Codable {
     }
 }
 
-/// 一則對話訊息。工具結果掛在 user 角色上，這是 Messages API 的規定。
+/// 一則對話訊息。工具結果掛在 user 角色上：從模型的角度看，不是它產生的都算 user。
+///
+/// `content` 是通用格式，任何模型都能用；`raw` 是當時 API 回覆的原文，
+/// 只有產生它的那個 provider 加那個模型才用得上（簽章、加密推理都在裡面）。
 public struct Message: Sendable, Hashable, Codable {
     public enum Role: String, Sendable, Codable {
         case user
@@ -173,10 +146,34 @@ public struct Message: Sendable, Hashable, Codable {
 
     public var role: Role
     public var content: [ContentBlock]
+    /// 每個區塊當時的原文，`raw[i]` 對應 `content[i]`。user 訊息是 nil；
+    /// 某一塊沒有原文時那個位置是 nil
+    public var raw: [JSONValue?]?
+    /// 產生這則的 provider id（設定檔裡的值）。user 訊息是 nil
+    public var provider: String?
+    /// 產生這則的模型。用請求時送出的名稱，不用回覆裡回傳的：比對時拿的是設定檔的值
+    public var model: String?
 
-    public init(role: Role, content: [ContentBlock]) {
+    public init(
+        role: Role, content: [ContentBlock], raw: [JSONValue?]? = nil, provider: String? = nil,
+        model: String? = nil,
+    ) {
         self.role = role
         self.content = content
+        self.raw = raw
+        self.provider = provider
+        self.model = model
+    }
+
+    /// 這則的原文，只有 provider 和模型都跟這次一樣時才給。
+    ///
+    /// 兩個都要一樣：簽章綁帳號（閘道），加密推理綁模型，換了其中一個就只能用通用格式。
+    /// 原文跟內容的長度對不上時也不給，寧可退回通用格式，也不要把原文配錯位置。
+    public func rawBlocks(provider: String, model: String) -> [JSONValue?]? {
+        guard role == .assistant, self.provider == provider, self.model == model,
+            let raw, raw.count == content.count
+        else { return nil }
+        return raw
     }
 
     public static func user(_ text: String) -> Message {
@@ -190,6 +187,24 @@ public struct Message: Sendable, Hashable, Codable {
     /// 一輪工具執行的結果合成一則訊息，順序要跟當初的呼叫一致
     public static func toolResults(_ results: [ToolResult]) -> Message {
         Message(role: .user, content: results.map { .toolResult($0) })
+    }
+
+    /// 把同角色的下一則併進來（Messages API 要求 user / assistant 交替）。
+    ///
+    /// 原文要跟著內容接在後面，位置才對得上。兩則不是同一個 provider 加同一個模型產生的，
+    /// 原文就沒辦法合成一份，整則改用通用格式（標記一起清掉，才不會被誤認成某一方的原文）。
+    public mutating func merge(_ next: Message) {
+        let sameSource = provider == next.provider && model == next.model
+        if sameSource, let raw, let nextRaw = next.raw {
+            self.raw = raw + nextRaw
+        } else if raw != nil || next.raw != nil || !sameSource {
+            raw = nil
+            if !sameSource {
+                provider = nil
+                model = nil
+            }
+        }
+        content += next.content
     }
 
     /// 所有文字塊接起來
@@ -264,18 +279,21 @@ public struct ModelRequest: Sendable {
 }
 
 public struct ModelResponse: Sendable {
-    /// 模型這一輪產生的內容，只會有文字和工具呼叫
+    /// 模型這一步產生的內容：文字、工具呼叫和推理
     public var content: [ContentBlock]
+    /// 每個區塊的原文，`raw[i]` 對應 `content[i]`，存進 ``Message/raw``
+    public var raw: [JSONValue?]?
     public var stopReason: StopReason
     /// 服務商回傳的原始字串（stopReason 只是歸類），空回應時才查得出真正原因
     public var rawStopReason: String?
     public var usage: Usage?
 
     public init(
-        content: [ContentBlock], stopReason: StopReason, rawStopReason: String? = nil,
-        usage: Usage? = nil,
+        content: [ContentBlock], raw: [JSONValue?]? = nil, stopReason: StopReason,
+        rawStopReason: String? = nil, usage: Usage? = nil,
     ) {
         self.content = content
+        self.raw = raw
         self.stopReason = stopReason
         self.rawStopReason = rawStopReason
         self.usage = usage
@@ -295,11 +313,18 @@ public struct ModelResponse: Sendable {
     public var toolCalls: [ToolCall] {
         content.compactMap { if case .toolCall(let call) = $0 { return call } else { return nil } }
     }
+
+    /// 存進對話紀錄的樣子：標上是誰產生的，之後才知道原文能不能送回去
+    public func message(from client: any ModelClient) -> Message {
+        Message(role: .assistant, content: content, raw: raw, provider: client.provider, model: client.model)
+    }
 }
 
 /// 模型服務商。取消（Task cancellation）時要盡快放棄。
 public protocol ModelClient: Sendable {
-    /// 模型名稱，顯示和記錄用
+    /// 設定檔裡的 provider id。訊息標它，之後才判斷得出原文能不能送回這裡
+    var provider: String { get }
+    /// 模型名稱（設定檔裡的值）
     var model: String { get }
     func complete(_ request: ModelRequest) async throws -> ModelResponse
 }

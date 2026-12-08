@@ -27,12 +27,17 @@ struct AnthropicModelTests {
     /// 只測翻譯、不送請求時用這個
     var adapter: AnthropicModel { makeModel(FakeTransport(json: successBody)) }
 
-    /// 這個轉接器自己產的簽章：同閘道、同模型
-    func ownReasoning(_ text: String = "先想一下", signature: String = "SIG") -> Reasoning {
-        Reasoning(
-            id: "rsn_1", text: text,
-            extra: BlockExtra(
-                provider: "mixroute", model: "claude-test", data: ["signature": .string(signature)]))
+    /// 一則帶推理的回覆，推理的原文裡有簽章
+    func reply(provider: String = "mixroute", model: String = "claude-test", raw: Bool = true) -> Message {
+        Message(
+            role: .assistant,
+            content: [.reasoning(Reasoning(id: "rsn_1", text: "先想一下")), .text("好")],
+            raw: raw
+                ? [
+                    ["type": "thinking", "thinking": "先想一下", "signature": "SIG"],
+                    ["type": "text", "text": "好"],
+                ] : nil,
+            provider: provider, model: model)
     }
 
     let successBody = """
@@ -133,7 +138,7 @@ struct AnthropicModelTests {
     @Test("工具呼叫和結果翻成 API 的 block 格式")
     func translatesToolBlocks() throws {
         let call = try #require(
-            adapter.block(
+            AnthropicModel.block(
                 .toolCall(ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"]))))
         #expect(call.type == "tool_use")
         #expect(call.id == "c1")
@@ -141,7 +146,7 @@ struct AnthropicModelTests {
         #expect(call.input?["path"]?.stringValue == "a.txt")
 
         let result = try #require(
-            adapter.block(
+            AnthropicModel.block(
                 .toolResult(ToolResult(callID: "c1", content: "壞了", isError: true))))
         #expect(result.type == "tool_result")
         #expect(result.toolUseID == "c1")
@@ -169,7 +174,33 @@ struct AnthropicModelTests {
         #expect(adapter.contentBlock(from: .text("")) == nil)
         #expect(
             adapter.contentBlock(from: AnthropicContentBlock(type: "tool_use", id: "c1")) == nil)
-        #expect(adapter.contentBlock(from: AnthropicContentBlock(type: "thinking")) == nil)
+        #expect(adapter.contentBlock(from: AnthropicContentBlock(type: "server_tool_use")) == nil)
+    }
+
+    @Test("別家的工具 id 轉成 Anthropic 接受的字元，呼叫和結果轉成同一個")
+    func sanitizesForeignToolIDs() {
+        #expect(AnthropicModel.toolID("call_abc-123") == "call_abc-123")
+        #expect(AnthropicModel.toolID("call|fc.1") == "call_fc_1")
+        #expect(AnthropicModel.toolID(String(repeating: "a", count: 80)).count == 64)
+        let history = [
+            Message.user("嗨"),
+            Message(
+                role: .assistant, content: [.toolCall(ToolCall(id: "call|1", name: "t"))], provider: "other",
+                model: "gpt"),
+            Message.toolResults([ToolResult(callID: "call|1", content: "好")]),
+        ]
+        let wire = adapter.messages(history, promptCache: false)
+        #expect(wire[1].content[0].id == "call_1")
+        #expect(wire[2].content[0].toolUseID == "call_1")
+    }
+
+    @Test("別家留下的空文字塊不送：Anthropic 不接受空的文字")
+    func dropsEmptyForeignText() {
+        let history = [
+            Message.user("嗨"),
+            Message(role: .assistant, content: [.text(""), .text("好")], provider: "g", model: "gemini"),
+        ]
+        #expect(adapter.messages(history, promptCache: false)[1].content.map(\.text) == ["好"])
     }
 
     @Test("工具定義會送進請求，沒工具時整個欄位不送")
@@ -222,7 +253,7 @@ struct AnthropicModelTests {
         #expect(try await transport.requestBody(0)["thinking"] == ["type": "disabled"])
     }
 
-    @Test("回應裡的 thinking 翻成 Reasoning，簽章放在專屬資料，標上閘道和設定的模型")
+    @Test("回應裡的 thinking 翻成 Reasoning，簽章留在原文裡")
     func parsesThinking() async throws {
         let body = """
             {"content":[{"type":"thinking","thinking":"先想一下","signature":"SIG"},
@@ -237,10 +268,35 @@ struct AnthropicModelTests {
         }
         #expect(reasoning.text == "先想一下")
         #expect(reasoning.id.hasPrefix("rsn_"))
-        // 模型標設定裡的名稱，不是回應的 model 欄位：讀回來比對的也是設定
-        #expect(
-            reasoning.extra
-                == BlockExtra(provider: "mixroute", model: "claude-test", data: ["signature": "SIG"]))
+        #expect(response.raw?.count == 2)
+        let raw = try #require(response.raw)
+        #expect(raw[0]?["signature"] == "SIG")
+        #expect(raw[1]?["text"] == "答案")
+    }
+
+    @Test("略過的區塊連原文一起略過，原文和內容的位置才對得上")
+    func keepsRawAligned() async throws {
+        let body = """
+            {"content":[{"type":"text","text":""},{"type":"text","text":"答案","citations":null}],
+            "stop_reason":"end_turn"}
+            """
+        let response = try await makeModel(FakeTransport(json: body)).complete(
+            ModelRequest(system: "S", messages: [.user("嗨")]))
+        #expect(response.content == [.text("答案")])
+        #expect(response.raw == [["type": "text", "text": "答案", "citations": nil]])
+    }
+
+    @Test("被遮掉的推理收成空的推理，加密內容在原文裡，送回去時原樣帶上")
+    func roundTripsRedactedThinking() throws {
+        let wire = AnthropicContentBlock(type: "redacted_thinking", data: "ENC")
+        #expect(adapter.contentBlock(from: wire) != nil)
+        let message = Message(
+            role: .assistant, content: [.reasoning(Reasoning(text: "")), .text("好")],
+            raw: [["type": "redacted_thinking", "data": "ENC"], ["type": "text", "text": "好"]],
+            provider: "mixroute", model: "claude-test")
+        let sent = adapter.blocks(of: message)
+        #expect(sent[0].type == "redacted_thinking")
+        #expect(sent[0].data == "ENC")
     }
 
     @Test("推理文字是空的也要收：新模型預設不顯示推理，但簽章還是要送回去")
@@ -251,45 +307,34 @@ struct AnthropicModelTests {
             return
         }
         #expect(reasoning.text == "")
-        #expect(reasoning.extra?.data["signature"] == "SIG")
     }
 
-    @Test("沒有簽章的 thinking 不收：送不回去，留著只是佔位子")
+    @Test("原文裡沒有簽章的推理送不回去，改走通用格式（也就是不送）")
     func skipsUnsignedThinking() {
-        let wire = AnthropicContentBlock(type: "thinking", thinking: "想想")
-        #expect(adapter.contentBlock(from: wire) == nil)
+        #expect(AnthropicModel.replay(["type": "thinking", "thinking": "想想"]) == nil)
+        #expect(AnthropicModel.replay(["type": "redacted_thinking"]) == nil)
     }
 
-    @Test("推理連簽章一起送回去，不管推理開不開")
+    @Test("同一個閘道、同一個模型的推理連簽章從原文送回去，不管推理開不開")
     func sendsReasoningBack() async throws {
-        let wire = try #require(adapter.block(.reasoning(ownReasoning())))
-        #expect(wire.type == "thinking")
-        #expect(wire.thinking == "先想一下")
-        #expect(wire.signature == "SIG")
+        let wire = adapter.blocks(of: reply())
+        #expect(wire[0].type == "thinking")
+        #expect(wire[0].thinking == "先想一下")
+        #expect(wire[0].signature == "SIG")
 
         // 關掉推理時，歷史裡的舊推理照樣送：API 接受，模型也讀得到
         let transport = FakeTransport(json: successBody)
-        let history = [
-            Message.user("嗨"), Message(role: .assistant, content: [.reasoning(ownReasoning()), .text("好")]),
-            .user("再一次"),
-        ]
         _ = try await makeModel(transport, thinking: false).complete(
-            ModelRequest(system: "S", messages: history))
+            ModelRequest(system: "S", messages: [.user("嗨"), reply(), .user("再一次")]))
         let sent = try await transport.requestBody(0)
         #expect(sent["messages"]?.arrayValue?[1]["content"]?.arrayValue?[0]["type"] == "thinking")
     }
 
-    @Test("換了閘道或模型，推理就不送；沒有專屬資料的也不送")
+    @Test("換了閘道或模型，或沒有原文，推理就不送，只送通用的文字")
     func dropsReasoningFromOtherSources() {
-        let otherGateway = Reasoning(
-            text: "想",
-            extra: BlockExtra(provider: "anthropic", model: "claude-test", data: ["signature": "S"]))
-        let otherModel = Reasoning(
-            text: "想",
-            extra: BlockExtra(provider: "mixroute", model: "claude-other", data: ["signature": "S"]))
-        let genericOnly = Reasoning(text: "想")
-        for reasoning in [otherGateway, otherModel, genericOnly] {
-            #expect(adapter.block(.reasoning(reasoning)) == nil)
+        for message in [reply(provider: "anthropic"), reply(model: "claude-other"), reply(raw: false)] {
+            let wire = adapter.blocks(of: message)
+            #expect(wire.map(\.type) == ["text"])
         }
     }
 

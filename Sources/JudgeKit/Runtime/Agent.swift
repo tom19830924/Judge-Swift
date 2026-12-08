@@ -60,7 +60,7 @@ public actor Agent: TurnHost {
         logger: Logger = .standard,
         systemPrompt: @escaping @Sendable () -> String,
     ) {
-        let conversations = Conversations(store: store, model: model.model)
+        let conversations = Conversations(store: store)
         let typing = TypingIndicator(channel: channel, interval: typingInterval)
         self.model = model
         self.channel = channel

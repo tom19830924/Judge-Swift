@@ -19,13 +19,10 @@ struct ActiveSession: Sendable {
 /// 沒有進行中的對話，代表下一則訊息要開新的一段。
 actor Conversations {
     let store: SessionStore
-    /// 寫進資料庫的模型名稱
-    let model: String
     private var active: [String: ActiveSession] = [:]
 
-    init(store: SessionStore, model: String) {
+    init(store: SessionStore) {
         self.store = store
-        self.model = model
     }
 
     func current(chatID: String) -> ActiveSession? {
@@ -40,8 +37,7 @@ actor Conversations {
     /// 收到第一則訊息才開新的一段，空的對話不會留在清單裡
     func startIfNeeded(chatID: String, firstText: String) async throws {
         guard active[chatID] == nil else { return }
-        let info = try await store.createSession(
-            chatID: chatID, title: SessionTitle.from(firstText), model: model)
+        let info = try await store.createSession(chatID: chatID, title: SessionTitle.from(firstText))
         active[chatID] = ActiveSession(info: info, history: [])
     }
 
@@ -49,18 +45,15 @@ actor Conversations {
     ///
     /// 上一則已經是用戶訊息時（例如上一輪出錯停住），上下文裡要合併成一則，
     /// 維持用戶與模型交替，否則 API 會拒絕。資料庫照樣分開存，讀回來時再合併。
-    func append(_ message: Message, chatID: String, usage: Usage? = nil) async throws {
+    func append(_ message: Message, chatID: String) async throws {
         guard var session = active[chatID] else { return }
         if message.role == .user, session.history.last?.role == .user {
-            session.history[session.history.count - 1].content += message.content
+            session.history[session.history.count - 1].merge(message)
         } else {
             session.history.append(message)
         }
-        session.info.messageCount += 1
-        if let usage { session.info.lastInputTokens = usage.inputTokens }
         active[chatID] = session
-        try await store.append(
-            message, to: session.info.id, model: model, inputTokens: usage?.inputTokens)
+        try await store.append(message, to: session.info.id)
     }
 
     /// 把目前的上下文修成 API 接受的形狀。跟重啟後讀回來時做的是同一件事。

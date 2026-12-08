@@ -3,31 +3,24 @@ import Foundry
 import SQLiteKit
 
 /// 一段對話的基本資料。訊息內容不在這裡，要另外用 ``SessionStore/messages(of:)`` 讀。
+///
+/// 沒有模型：模型跟著聊天室走、只存在記憶體（見 ``ModelSelection``），換段落不會換模型。
+/// 每則訊息是誰產生的記在訊息上。
 public struct SessionInfo: Sendable, Hashable {
-    /// 格式是 `20261201-160312-ab`，看 ID 就知道什麼時候開的
+    /// 格式是 `20261201-160312-ab12`，看 ID 就知道什麼時候開的
     public var id: String
     public var chatID: String
     /// 用第一句話當標題，可以之後改
     public var title: String
-    public var model: String
     public var createdAt: Date
     public var updatedAt: Date
-    public var messageCount: Int
-    /// 最後一次呼叫模型送進去的 token 數；nil 表示還不知道（還沒呼叫過，或服務商沒回報）
-    public var lastInputTokens: Int?
 
-    public init(
-        id: String, chatID: String, title: String, model: String, createdAt: Date, updatedAt: Date,
-        messageCount: Int = 0, lastInputTokens: Int? = nil,
-    ) {
+    public init(id: String, chatID: String, title: String, createdAt: Date, updatedAt: Date) {
         self.id = id
         self.chatID = chatID
         self.title = title
-        self.model = model
         self.createdAt = createdAt
         self.updatedAt = updatedAt
-        self.messageCount = messageCount
-        self.lastInputTokens = lastInputTokens
     }
 }
 
@@ -42,16 +35,17 @@ public actor SessionStore {
     /// 只在讀不回紀錄時用。少一則訊息會讓整段對話送不出去，不能默默發生。
     let logger: Logger
 
+    /// 時間一律存 Unix time 毫秒的整數：比字串好比較、好排序，也不受時區格式影響。
+    ///
+    /// `content` 是通用區塊，任何模型都能用；`raw` 是當時 API 回覆的原文（每個區塊一筆），
+    /// 只有 `provider` 和 `model` 都對得上時才送回去。設計見 docs/schema.md。
     static let schema = """
         CREATE TABLE IF NOT EXISTS sessions (
           id TEXT PRIMARY KEY,
           chat_id TEXT NOT NULL,
           title TEXT NOT NULL,
-          model TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL,
-          message_count INTEGER NOT NULL DEFAULT 0,
-          last_input_tokens INTEGER
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS sessions_by_chat ON sessions (chat_id, updated_at);
 
@@ -60,20 +54,12 @@ public actor SessionStore {
           session_id TEXT NOT NULL REFERENCES sessions (id),
           role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
           content TEXT NOT NULL,
-          created_at TEXT NOT NULL
+          raw TEXT,
+          provider TEXT,
+          model TEXT,
+          created_at INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS messages_by_session ON messages (session_id, id);
-
-        -- 服務商專屬的資料（例如推理的簽章），通用的 messages.content 不放這些。
-        -- 換閘道或模型之後通用部分照用，這裡對不上的就不送，由轉接器決定。
-        CREATE TABLE IF NOT EXISTS block_extras (
-          block_id TEXT PRIMARY KEY,
-          message_id INTEGER NOT NULL REFERENCES messages (id),
-          provider TEXT NOT NULL,
-          model TEXT NOT NULL,
-          data TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS block_extras_by_message ON block_extras (message_id);
         """
 
     public init(
@@ -88,25 +74,21 @@ public actor SessionStore {
     }
 
     /// 開一段新對話。同一秒開兩段才可能撞 ID，撞了就換一組亂碼重試。
-    public func createSession(
-        chatID: String, title: String, model: String
-    ) async throws
-        -> SessionInfo
-    {
+    public func createSession(chatID: String, title: String) async throws -> SessionInfo {
         for attempt in 1...5 {
             let timestamp = now()
             let info = SessionInfo(
-                id: Self.makeID(at: timestamp), chatID: chatID, title: title, model: model,
+                id: Self.makeID(at: timestamp), chatID: chatID, title: title,
                 createdAt: timestamp, updatedAt: timestamp)
             do {
                 try await database.run(
                     """
-                    INSERT INTO sessions (id, chat_id, title, model, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO sessions (id, chat_id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
                     """,
                     [
-                        .text(info.id), .text(chatID), .text(title), .text(model),
-                        .text(Self.text(timestamp)), .text(Self.text(timestamp)),
+                        .text(info.id), .text(chatID), .text(title),
+                        .int(Self.milliseconds(timestamp)), .int(Self.milliseconds(timestamp)),
                     ])
                 return info
             } catch {
@@ -116,48 +98,24 @@ public actor SessionStore {
         throw RuntimeError.message("開新對話失敗：產生不出沒被用過的 ID")
     }
 
-    /// 存一則訊息並更新這段對話的統計，兩件事在同一筆交易裡完成。
-    /// - Parameters:
-    ///   - message: 要存的訊息
-    ///   - sessionID: 存到哪一段對話
-    ///   - model: 這次用的模型，nil 表示維持原值
-    ///   - inputTokens: 這次呼叫模型送進去的 token 數，nil 表示維持原值
+    /// 存一則訊息並更新這段對話的最後活動時間，兩件事在同一筆交易裡完成。
     /// - Throws: ``SQLiteError`` 如果寫入失敗
-    public func append(
-        _ message: Message, to sessionID: String, model: String? = nil, inputTokens: Int? = nil,
-    ) async throws {
-        let timestamp = Self.text(now())
-        let content = try Self.encode(message.content)
-        // 專屬資料跟訊息同一筆交易寫入。message_id 用子查詢取剛寫入的那則：
-        // last_insert_rowid() 在寫第二筆專屬資料時就變成那一筆的 rowid 了
-        let extras = try Self.extras(in: message).map { blockID, extra in
+    public func append(_ message: Message, to sessionID: String) async throws {
+        let timestamp = Self.milliseconds(now())
+        try await database.transaction([
             (
-                sql: """
-                INSERT INTO block_extras (block_id, message_id, provider, model, data)
-                VALUES (?, (SELECT MAX(id) FROM messages WHERE session_id = ?), ?, ?, ?)
+                """
+                INSERT INTO messages (session_id, role, content, raw, provider, model, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                parameters: [
-                    SQLValue.text(blockID), .text(sessionID), .text(extra.provider), .text(extra.model),
-                    .text(try Self.encode(extra.data)),
+                [
+                    .text(sessionID), .text(message.role.rawValue), .text(try Self.encode(message.content)),
+                    .text(try message.raw.map(Self.encode)), .text(message.provider), .text(message.model),
+                    .int(timestamp),
                 ]
-            )
-        }
-        try await database.transaction(
-            [
-                (
-                    "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                    [.text(sessionID), .text(message.role.rawValue), .text(content), .text(timestamp)]
-                )
-            ] + extras + [
-                (
-                    """
-                    UPDATE sessions SET message_count = message_count + 1, updated_at = ?,
-                      model = COALESCE(?, model), last_input_tokens = COALESCE(?, last_input_tokens)
-                    WHERE id = ?
-                    """,
-                    [.text(timestamp), .text(model), .int(inputTokens), .text(sessionID)]
-                )
-            ])
+            ),
+            ("UPDATE sessions SET updated_at = ? WHERE id = ?", [.int(timestamp), .text(sessionID)]),
+        ])
     }
 
     /// 找一段對話。只找得到這個聊天室自己的，別的聊天室的 ID 查不到。
@@ -186,50 +144,32 @@ public actor SessionStore {
             "UPDATE sessions SET title = ? WHERE id = ?", [.text(title), .text(sessionID)])
     }
 
-    /// 讀回一段對話的所有訊息，掛回專屬資料，並修復成 API 接受的形狀
+    /// 讀回一段對話的所有訊息，並修復成 API 接受的形狀
     public func messages(of sessionID: String) async throws -> [Message] {
         let rows = try await database.query(
-            "SELECT id, role, content FROM messages WHERE session_id = ? ORDER BY id", [.text(sessionID)])
-        let extras = try await extras(of: sessionID)
+            "SELECT id, role, content, raw, provider, model FROM messages WHERE session_id = ? ORDER BY id",
+            [.text(sessionID)])
         var messages: [Message] = []
         for row in rows {
-            if let message = Self.message(row) {
-                messages.append(Self.attaching(extras, to: message))
+            guard var message = Self.message(row) else {
+                // 解不開通常代表格式換過或資料壞了。少掉的若是工具呼叫，
+                // 後面的工具結果就會變成孤兒，整段對話送出去會被 API 拒絕——
+                // 孤兒在 repaired 會被清掉，但「為什麼少了一則」只有這裡講得出來。
+                logger.log(
+                    tag: "store", "對話 \(sessionID) 的第 \(row.int("id") ?? -1) 則訊息解不開，略過")
                 continue
             }
-            // 解不開通常代表格式換過或資料壞了。少掉的若是工具呼叫，
-            // 後面的工具結果就會變成孤兒，整段對話送出去會被 API 拒絕——
-            // 孤兒在 repaired 會被清掉，但「為什麼少了一則」只有這裡講得出來。
-            logger.log(
-                tag: "store", "對話 \(sessionID) 的第 \(row.int("id") ?? -1) 則訊息解不開，略過")
+            // 原文解不開只是那則送不回原文，退回通用格式照樣能用，不用整則丟掉
+            if let text = row.string("raw") {
+                message.raw = try? Self.decodeRaw(text)
+                if message.raw == nil {
+                    logger.log(
+                        tag: "store", "對話 \(sessionID) 的第 \(row.int("id") ?? -1) 則訊息原文解不開，改用通用格式")
+                }
+            }
+            messages.append(message)
         }
         return Self.repaired(messages)
-    }
-
-    /// 這段對話所有的專屬資料，用 block id 對照。
-    /// 解不開的只記 log 不中斷：少了專屬資料只是那塊推理送不回去，對話照樣成立。
-    func extras(of sessionID: String) async throws -> [String: BlockExtra] {
-        let rows = try await database.query(
-            """
-            SELECT e.block_id, e.provider, e.model, e.data FROM block_extras e
-            JOIN messages m ON m.id = e.message_id WHERE m.session_id = ?
-            """,
-            [.text(sessionID)])
-        var extras: [String: BlockExtra] = [:]
-        for row in rows {
-            guard let blockID = row.string("block_id") else { continue }
-            guard
-                let provider = row.string("provider"), let model = row.string("model"),
-                let data = row.string("data").flatMap({
-                    try? JSONDecoder().decode([String: JSONValue].self, from: Data($0.utf8))
-                })
-            else {
-                logger.log(tag: "store", "對話 \(sessionID) 的專屬資料 \(blockID) 解不開，略過")
-                continue
-            }
-            extras[blockID] = BlockExtra(provider: provider, model: model, data: data)
-        }
-        return extras
     }
 
     // MARK: - 轉換
@@ -244,13 +184,13 @@ public actor SessionStore {
             + "-\(pad(parts.hour))\(pad(parts.minute))\(pad(parts.second))-\(random)"
     }
 
-    /// 時間一律存 ISO 8601，字串排序就等於時間排序
-    static func text(_ date: Date) -> String {
-        date.formatted(.iso8601)
+    /// 存進資料庫的時間：Unix time 毫秒
+    static func milliseconds(_ date: Date) -> Int {
+        Int((date.timeIntervalSince1970 * 1000).rounded())
     }
 
-    static func date(_ text: String?) -> Date? {
-        text.flatMap { try? Date($0, strategy: .iso8601) }
+    static func date(milliseconds: Int?) -> Date? {
+        milliseconds.map { Date(timeIntervalSince1970: Double($0) / 1000) }
     }
 
     static func encode(_ content: [ContentBlock]) throws -> String {
@@ -258,52 +198,36 @@ public actor SessionStore {
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func encode(_ data: [String: JSONValue]) throws -> String {
-        String(decoding: try JSONEncoder().encode(data), as: UTF8.self)
+    /// 原文陣列：沒有原文的區塊在那個位置存 null，位置才對得上
+    static func encode(_ raw: [JSONValue?]) throws -> String {
+        String(decoding: try JSONEncoder().encode(raw.map { $0 ?? .null }), as: UTF8.self)
     }
 
-    /// 訊息裡要另外存的專屬資料，用 block id 標明是哪一塊的
-    static func extras(in message: Message) -> [(blockID: String, extra: BlockExtra)] {
-        message.content.compactMap { block in
-            guard case .reasoning(let reasoning) = block, let extra = reasoning.extra else { return nil }
-            return (reasoning.id, extra)
+    static func decodeRaw(_ text: String) throws -> [JSONValue?] {
+        // 要明寫 Optional.none：JSONValue 自己也吃 nil 字面值，直接寫 nil 會變成 JSONValue.null
+        try JSONDecoder().decode([JSONValue].self, from: Data(text.utf8)).map {
+            $0 == .null ? JSONValue?.none : $0
         }
-    }
-
-    /// 把專屬資料掛回對應的區塊。找不到的就維持只有通用部分。
-    static func attaching(_ extras: [String: BlockExtra], to message: Message) -> Message {
-        guard !extras.isEmpty else { return message }
-        var message = message
-        message.content = message.content.map { block in
-            guard case .reasoning(var reasoning) = block, let extra = extras[reasoning.id] else {
-                return block
-            }
-            reasoning.extra = extra
-            return .reasoning(reasoning)
-        }
-        return message
     }
 
     static func info(_ row: Row) -> SessionInfo? {
         guard
             let id = row.string("id"), let chatID = row.string("chat_id"),
-            let title = row.string("title"), let model = row.string("model"),
-            let createdAt = date(row.string("created_at")),
-            let updatedAt = date(row.string("updated_at"))
+            let title = row.string("title"),
+            let createdAt = date(milliseconds: row.int("created_at")),
+            let updatedAt = date(milliseconds: row.int("updated_at"))
         else { return nil }
-        return SessionInfo(
-            id: id, chatID: chatID, title: title, model: model, createdAt: createdAt,
-            updatedAt: updatedAt, messageCount: row.int("message_count") ?? 0,
-            lastInputTokens: row.int("last_input_tokens"))
+        return SessionInfo(id: id, chatID: chatID, title: title, createdAt: createdAt, updatedAt: updatedAt)
     }
 
-    /// 解不開的訊息直接略過：少一則總比整段對話讀不出來好
+    /// 解不開的訊息直接略過：少一則總比整段對話讀不出來好。原文另外解（見 ``messages(of:)``）
     static func message(_ row: Row) -> Message? {
         guard
             let role = row.string("role").flatMap(Message.Role.init),
             let content = row.string("content").flatMap({ try? decode($0) })
         else { return nil }
-        return Message(role: role, content: content)
+        return Message(
+            role: role, content: content, provider: row.string("provider"), model: row.string("model"))
     }
 
     static func decode(_ json: String) throws -> [ContentBlock] {
@@ -373,7 +297,7 @@ public actor SessionStore {
         var result: [Message] = []
         for message in messages {
             if result.last?.role == message.role {
-                result[result.count - 1].content += message.content
+                result[result.count - 1].merge(message)
             } else {
                 result.append(message)
             }

@@ -50,7 +50,7 @@ struct RenameCommandTests {
         let recent = try await store.recentSessions(chatID: "1", limit: 10)
         #expect(recent[0].title == "重構計畫")
         // 問答沒有寫進紀錄，下一輪推論看不到它
-        #expect(try await store.messages(of: recent[0].id) == [.user("幫我看一下程式"), .assistant("你好")])
+        #expect(try await store.messages(of: recent[0].id).untagged == [.user("幫我看一下程式"), .assistant("你好")])
     }
 
     @Test("/rename 之後的推論不會帶到取名的問答")
@@ -62,7 +62,7 @@ struct RenameCommandTests {
         await send(agent, "/rename")
         await send(agent, "乙")
 
-        #expect(await model.requests[2].messages == [.user("甲"), .assistant("你好"), .user("乙")])
+        #expect(await model.requests[2].messages.untagged == [.user("甲"), .assistant("你好"), .user("乙")])
     }
 
     @Test("還沒有對話內容時 /rename 不呼叫模型")

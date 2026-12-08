@@ -88,26 +88,42 @@ struct MessageTests {
         }
     }
 
-    @Test("推理塊只存通用的部分，專屬資料不進 JSON")
+    @Test("推理塊的 JSON 只有通用的部分")
     func roundTripsReasoning() throws {
-        let extra = BlockExtra(provider: "mixroute", model: "m", data: ["signature": "SIG"])
-        let block = ContentBlock.reasoning(Reasoning(id: "rsn_1", text: "先想一下", extra: extra))
+        let block = ContentBlock.reasoning(Reasoning(id: "rsn_1", text: "先想一下"))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = String(decoding: try encoder.encode([block]), as: UTF8.self)
         #expect(json == #"[{"id":"rsn_1","text":"先想一下","type":"reasoning"}]"#)
-        // 讀回來只剩通用部分，專屬資料由 SessionStore 另外掛回去
-        #expect(
-            try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8))
-                == [.reasoning(Reasoning(id: "rsn_1", text: "先想一下"))])
+        #expect(try JSONDecoder().decode([ContentBlock].self, from: Data(json.utf8)) == [block])
     }
 
-    @Test("專屬資料要服務商和模型都對得上才能用")
-    func extraUsableOnlyForSameSource() {
-        let extra = BlockExtra(provider: "mixroute", model: "claude-opus-5", data: [:])
-        #expect(extra.usable(provider: "mixroute", model: "claude-opus-5"))
-        #expect(!extra.usable(provider: "anthropic", model: "claude-opus-5"))
-        #expect(!extra.usable(provider: "mixroute", model: "claude-opus-5-5"))
+    @Test("原文要 provider 和模型都對得上才拿得到")
+    func rawOnlyForSameSource() {
+        let message = Message(
+            role: .assistant, content: [.text("好")], raw: [["type": "text"]], provider: "mixroute",
+            model: "claude-opus-5")
+        #expect(message.rawBlocks(provider: "mixroute", model: "claude-opus-5") == [["type": "text"]])
+        #expect(message.rawBlocks(provider: "anthropic", model: "claude-opus-5") == nil)
+        #expect(message.rawBlocks(provider: "mixroute", model: "claude-opus-5-5") == nil)
+    }
+
+    @Test("原文跟內容的長度對不上時不給，寧可用通用格式")
+    func rawNeedsMatchingLength() {
+        let message = Message(
+            role: .assistant, content: [.text("一"), .text("二")], raw: [["type": "text"]], provider: "p",
+            model: "m")
+        #expect(message.rawBlocks(provider: "p", model: "m") == nil)
+    }
+
+    @Test("回覆轉成訊息時標上是誰產生的")
+    func responseBecomesTaggedMessage() {
+        let response = ModelResponse(content: [.text("好")], raw: [["t": 1]], stopReason: .end)
+        let message = response.message(from: StubClient(provider: "p", model: "m"))
+        #expect(
+            message
+                == Message(
+                    role: .assistant, content: [.text("好")], raw: [["t": 1]], provider: "p", model: "m"))
     }
 
     @Test("用文字建的回應，空字串不會變成空的文字塊")
@@ -142,5 +158,15 @@ struct UsageTextTests {
     @Test("完全沒命中快取時，新 = 輸入 + 輸出")
     func usageWithoutCache() {
         #expect(Usage(inputTokens: 100, outputTokens: 20).uncachedTokens == 120)
+    }
+}
+
+/// 只用來提供 provider 和模型名稱的假用戶端
+private struct StubClient: ModelClient {
+    var provider: String
+    var model: String
+
+    func complete(_ request: ModelRequest) async throws -> ModelResponse {
+        ModelResponse(content: [], stopReason: .end)
     }
 }

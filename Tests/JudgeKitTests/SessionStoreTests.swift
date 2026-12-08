@@ -14,26 +14,23 @@ struct SessionStoreTests {
     @Test("開一段對話並讀得回來")
     func createsAndReadsSession() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "第一段", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "第一段")
 
         let found = try await store.session(chatID: "100", id: info.id)
         #expect(found?.title == "第一段")
-        #expect(found?.model == "m")
-        #expect(found?.messageCount == 0)
-        #expect(found?.lastInputTokens == nil)
     }
 
     @Test("別的聊天室的對話查不到")
     func sessionIsScopedToChat() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "甲")
         #expect(try await store.session(chatID: "200", id: info.id) == nil)
     }
 
     @Test("存進去的訊息連內容形狀一起讀得回來")
     func roundTripsMessages() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "甲")
         let call = ToolCall(id: "c1", name: "read_file", input: ["path": "a.txt"])
         try await store.append(.user("嗨"), to: info.id)
         try await store.append(Message(role: .assistant, content: [.toolCall(call)]), to: info.id)
@@ -47,106 +44,98 @@ struct SessionStoreTests {
         #expect(messages[3].text == "好了")
     }
 
-    // MARK: - 專屬資料
+    // MARK: - 原文
 
-    @Test("推理的專屬資料分開存，讀回來掛回同一塊")
-    func roundTripsBlockExtras() async throws {
+    @Test("模型回覆的原文和來源一起存，讀回來位置對得上")
+    func roundTripsRawAndSource() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
-        let first = Reasoning(
-            id: "rsn_a", text: "先想",
-            extra: BlockExtra(provider: "mixroute", model: "claude-opus-5", data: ["signature": "S1"]))
-        // 同一則裡兩塊推理：確認兩筆專屬資料都對到剛寫入的那則訊息
-        let second = Reasoning(
-            id: "rsn_b", text: "",
-            extra: BlockExtra(provider: "mixroute", model: "claude-opus-5", data: ["signature": "S2"]))
+        let info = try await store.createSession(chatID: "100", title: "甲")
         let call = ToolCall(id: "c1", name: "read_file", input: [:])
+        // 中間那塊沒有原文：位置要留著，後面那塊才不會對錯
+        let reply = Message(
+            role: .assistant,
+            content: [.reasoning(Reasoning(id: "rsn_a", text: "先想")), .toolCall(call), .text("好")],
+            raw: [["type": "thinking", "signature": "S1"], nil, ["type": "text", "text": "好"]],
+            provider: "mixroute", model: "claude-opus-5")
         try await store.append(.user("嗨"), to: info.id)
-        try await store.append(
-            Message(role: .assistant, content: [.reasoning(first), .toolCall(call), .reasoning(second)]),
-            to: info.id)
+        try await store.append(reply, to: info.id)
         try await store.append(.toolResults([ToolResult(callID: "c1", content: "內容")]), to: info.id)
 
         let messages = try await store.messages(of: info.id)
-        #expect(messages[1].content == [.reasoning(first), .toolCall(call), .reasoning(second)])
+        #expect(messages[1] == reply)
+        #expect(messages[0].raw == nil)
+        #expect(messages[0].provider == nil)
     }
 
-    @Test("通用的 content 裡看不到專屬資料")
-    func keepsExtrasOutOfContent() async throws {
+    @Test("通用的 content 裡看不到原文")
+    func keepsRawOutOfContent() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
-        let reasoning = Reasoning(
-            id: "rsn_a", text: "先想",
-            extra: BlockExtra(provider: "mixroute", model: "m", data: ["signature": "SECRET-SIG"]))
-        try await store.append(Message(role: .assistant, content: [.reasoning(reasoning)]), to: info.id)
+        let info = try await store.createSession(chatID: "100", title: "甲")
+        try await store.append(
+            Message(
+                role: .assistant, content: [.reasoning(Reasoning(id: "rsn_a", text: "先想"))],
+                raw: [["type": "thinking", "signature": "SECRET-SIG"]], provider: "mixroute", model: "m"),
+            to: info.id)
 
-        let rows = try await store.database.query("SELECT content FROM messages")
+        let rows = try await store.database.query("SELECT content, raw FROM messages")
         let content = try #require(rows.first?.string("content"))
         #expect(content.contains("rsn_a"))
         #expect(!content.contains("SECRET-SIG"))
-        #expect(!content.contains("mixroute"))
+        #expect(rows.first?.string("raw")?.contains("SECRET-SIG") == true)
     }
 
-    @Test("沒有專屬資料的推理讀回來就只有通用部分")
-    func readsReasoningWithoutExtras() async throws {
-        let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
-        try await store.append(
-            Message(role: .assistant, content: [.reasoning(Reasoning(id: "rsn_a", text: "想")), .text("好")]),
-            to: info.id)
+    @Test("原文解不開時退回通用格式，訊息照樣讀得回來")
+    func fallsBackWhenRawIsBroken() async throws {
+        let collector = LogCollector()
+        let store = try await SessionStore(path: ":memory:", logger: collector.logger())
+        let info = try await store.createSession(chatID: "100", title: "甲")
+        try await store.database.run(
+            """
+            INSERT INTO messages (session_id, role, content, raw, provider, model, created_at)
+            VALUES (?, 'assistant', ?, 'not json', 'mixroute', 'm', 0)
+            """,
+            [.text(info.id), .text(#"[{"type":"text","text":"好"}]"#)])
+
         let messages = try await store.messages(of: info.id)
-        #expect(messages[0].content == [.reasoning(Reasoning(id: "rsn_a", text: "想")), .text("好")])
+        #expect(messages.map(\.text) == ["好"])
+        #expect(messages[0].raw == nil)
+        #expect(collector.lines.contains { $0.contains("原文解不開") })
     }
 
-    @Test("專屬資料只屬於自己的對話，不會被別段的同名 id 蓋掉")
-    func extrasAreScopedToSession() async throws {
-        let store = try await makeStore()
-        let one = try await store.createSession(chatID: "100", title: "甲", model: "m")
-        let two = try await store.createSession(chatID: "100", title: "乙", model: "m")
-        let extra = BlockExtra(provider: "mixroute", model: "m", data: ["signature": "S1"])
-        try await store.append(
-            Message(role: .assistant, content: [.reasoning(Reasoning(id: "rsn_a", text: "", extra: extra))]),
-            to: one.id)
-        try await store.append(
-            Message(role: .assistant, content: [.reasoning(Reasoning(id: "rsn_x", text: ""))]), to: two.id)
-
-        let messages = try await store.messages(of: two.id)
-        guard case .reasoning(let reasoning) = messages.first?.content.first else {
-            Issue.record("應該是推理")
-            return
-        }
-        #expect(reasoning.extra == nil)
-    }
-
-    @Test("存訊息會累加則數並記下 token 數")
-    func appendUpdatesStats() async throws {
-        let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+    @Test("時間存成 Unix time 毫秒，讀回來是同一個時間")
+    func storesMilliseconds() async throws {
+        let moment = Date(timeIntervalSince1970: 1_700_000_000.123)
+        let store = try await SessionStore(path: ":memory:", now: { moment })
+        let info = try await store.createSession(chatID: "100", title: "甲")
         try await store.append(.user("嗨"), to: info.id)
-        try await store.append(.assistant("你好"), to: info.id, model: "m2", inputTokens: 1234)
+
+        let rows = try await store.database.query("SELECT created_at FROM sessions")
+        #expect(rows.first?.int("created_at") == 1_700_000_000_123)
+        let messageRows = try await store.database.query("SELECT created_at FROM messages")
+        #expect(messageRows.first?.int("created_at") == 1_700_000_000_123)
+        let found = try #require(try await store.session(chatID: "100", id: info.id))
+        #expect(abs(found.createdAt.timeIntervalSince(moment)) < 0.001)
+    }
+
+    @Test("存訊息會更新最後活動時間")
+    func appendTouchesSession() async throws {
+        let clock = StepClock()
+        let store = try await SessionStore(path: ":memory:", now: clock.read)
+        let info = try await store.createSession(chatID: "100", title: "甲")
+        clock.advance(60)
+        try await store.append(.user("嗨"), to: info.id)
 
         let found = try await store.session(chatID: "100", id: info.id)
-        #expect(found?.messageCount == 2)
-        #expect(found?.model == "m2")
-        #expect(found?.lastInputTokens == 1234)
-    }
-
-    @Test("沒給 token 數時沿用上次記下的值")
-    func keepsPreviousTokens() async throws {
-        let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
-        try await store.append(.assistant("一"), to: info.id, inputTokens: 500)
-        try await store.append(.user("二"), to: info.id)
-        #expect(try await store.session(chatID: "100", id: info.id)?.lastInputTokens == 500)
+        #expect(found?.updatedAt == info.createdAt.addingTimeInterval(60))
     }
 
     @Test("最近的對話照最後活動時間排，新的在前")
     func listsRecentSessionsNewestFirst() async throws {
         let clock = StepClock()
         let store = try await SessionStore(path: ":memory:", now: clock.read)
-        let first = try await store.createSession(chatID: "100", title: "舊", model: "m")
+        let first = try await store.createSession(chatID: "100", title: "舊")
         clock.advance(60)
-        let second = try await store.createSession(chatID: "100", title: "新", model: "m")
+        let second = try await store.createSession(chatID: "100", title: "新")
 
         let recent = try await store.recentSessions(chatID: "100", limit: 10)
         #expect(recent.map(\.id) == [second.id, first.id])
@@ -158,9 +147,9 @@ struct SessionStoreTests {
         let store = try await SessionStore(path: ":memory:", now: clock.read)
         for index in 1...3 {
             clock.advance(60)
-            _ = try await store.createSession(chatID: "100", title: "甲\(index)", model: "m")
+            _ = try await store.createSession(chatID: "100", title: "甲\(index)")
         }
-        _ = try await store.createSession(chatID: "200", title: "乙", model: "m")
+        _ = try await store.createSession(chatID: "200", title: "乙")
 
         #expect(try await store.recentSessions(chatID: "100", limit: 2).count == 2)
         #expect(try await store.recentSessions(chatID: "200", limit: 10).map(\.title) == ["乙"])
@@ -169,16 +158,16 @@ struct SessionStoreTests {
     @Test("列得出有過對話的聊天室")
     func listsChatIDs() async throws {
         let store = try await makeStore()
-        _ = try await store.createSession(chatID: "100", title: "甲", model: "m")
-        _ = try await store.createSession(chatID: "100", title: "乙", model: "m")
-        _ = try await store.createSession(chatID: "200", title: "丙", model: "m")
+        _ = try await store.createSession(chatID: "100", title: "甲")
+        _ = try await store.createSession(chatID: "100", title: "乙")
+        _ = try await store.createSession(chatID: "200", title: "丙")
         #expect(try await store.chatIDs().sorted() == ["100", "200"])
     }
 
     @Test("改標題改得掉")
     func renamesSession() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "舊名", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "舊名")
         try await store.rename(sessionID: info.id, title: "新名")
         #expect(try await store.session(chatID: "100", id: info.id)?.title == "新名")
     }
@@ -186,7 +175,7 @@ struct SessionStoreTests {
     @Test("連續的用戶訊息讀回來時合併成一則")
     func mergesConsecutiveUserMessages() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "甲")
         try await store.append(.user("一"), to: info.id)
         try await store.append(.user("二"), to: info.id)
 
@@ -195,10 +184,30 @@ struct SessionStoreTests {
         #expect(messages[0].text == "一二")
     }
 
+    @Test("同一個來源連續兩則回覆合併時，原文跟著接起來")
+    func mergesRawFromSameSource() {
+        let one = Message(role: .assistant, content: [.text("一")], raw: [["n": 1]], provider: "p", model: "m")
+        let two = Message(role: .assistant, content: [.text("二")], raw: [["n": 2]], provider: "p", model: "m")
+        let merged = SessionStore.merged([one, two])
+        #expect(merged.count == 1)
+        #expect(merged[0].raw == [["n": 1], ["n": 2]])
+        #expect(merged[0].provider == "p")
+    }
+
+    @Test("不同來源的回覆合併時，原文和來源都清掉，只剩通用格式")
+    func mergeDropsRawAcrossSources() {
+        let one = Message(role: .assistant, content: [.text("一")], raw: [["n": 1]], provider: "p", model: "a")
+        let two = Message(role: .assistant, content: [.text("二")], raw: [["n": 2]], provider: "p", model: "b")
+        let merged = SessionStore.merged([one, two])
+        #expect(merged[0].content == [.text("一"), .text("二")])
+        #expect(merged[0].raw == nil)
+        #expect(merged[0].model == nil)
+    }
+
     @Test("缺少結果的工具呼叫會補上中斷的結果")
     func repairsMissingToolResults() async throws {
         let store = try await makeStore()
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "甲")
         try await store.append(.user("做事"), to: info.id)
         try await store.append(
             Message(role: .assistant, content: [.toolCall(ToolCall(id: "c1", name: "t"))]),
@@ -274,12 +283,12 @@ struct SessionStoreTests {
     func logsUndecodableMessages() async throws {
         let collector = LogCollector()
         let store = try await SessionStore(path: ":memory:", logger: collector.logger())
-        let info = try await store.createSession(chatID: "100", title: "甲", model: "m")
+        let info = try await store.createSession(chatID: "100", title: "甲")
         try await store.append(.user("嗨"), to: info.id)
         // 直接塞一筆舊格式（編譯器合成的 `_0`）進去，模擬格式換過之後讀到的舊紀錄
         try await store.database.run(
             "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-            [.text(info.id), .text("user"), .text(#"[{"text":{"_0":"舊格式"}}]"#), .text("2026-01-01")])
+            [.text(info.id), .text("user"), .text(#"[{"text":{"_0":"舊格式"}}]"#), .int(0)])
 
         let messages = try await store.messages(of: info.id)
         #expect(messages.map(\.text) == ["嗨"])
@@ -301,7 +310,7 @@ struct SessionStoreTests {
         let store = try await SessionStore(path: ":memory:", now: { fixed })
         var ids: Set<String> = []
         for index in 1...20 {
-            ids.insert(try await store.createSession(chatID: "100", title: "甲\(index)", model: "m").id)
+            ids.insert(try await store.createSession(chatID: "100", title: "甲\(index)").id)
         }
         #expect(ids.count == 20)
     }

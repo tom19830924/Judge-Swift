@@ -7,7 +7,7 @@ import Testing
 @Suite("進行中的對話")
 struct ConversationsTests {
     func makeConversations() async throws -> Conversations {
-        Conversations(store: try await SessionStore(path: ":memory:"), model: "fake-model")
+        Conversations(store: try await SessionStore(path: ":memory:"))
     }
 
     @Test("還沒收到訊息之前沒有進行中的對話")
@@ -37,20 +37,22 @@ struct ConversationsTests {
 
         #expect(await conversations.history(chatID: "1").count == 1)
         let session = try #require(await conversations.current(chatID: "1"))
-        #expect(session.info.messageCount == 2)
         let rows = try await conversations.store.messages(of: session.info.id)
         #expect(rows.flatMap(\.content).count == 2)
     }
 
-    @Test("帶用量的寫入會記下送出的 token 數")
-    func recordsInputTokens() async throws {
+    @Test("模型的回覆連同原文和來源一起存，讀回來還在")
+    func keepsRawAndSource() async throws {
         let conversations = try await makeConversations()
         try await conversations.startIfNeeded(chatID: "1", firstText: "甲")
         try await conversations.append(.user("甲"), chatID: "1")
-        try await conversations.append(
-            .assistant("好"), chatID: "1", usage: Usage(inputTokens: 123, outputTokens: 4))
+        let reply = Message(
+            role: .assistant, content: [.text("好")], raw: [["type": "text", "text": "好"]],
+            provider: "mixroute", model: "claude")
+        try await conversations.append(reply, chatID: "1")
 
-        #expect(await conversations.current(chatID: "1")?.info.lastInputTokens == 123)
+        let id = try #require(await conversations.current(chatID: "1")?.info.id)
+        #expect(try await conversations.store.messages(of: id).last == reply)
     }
 
     @Test("沒有進行中的對話時寫入會被略過")
@@ -117,13 +119,13 @@ struct ConversationsTests {
     @Test("接回每個聊天室最近活動的那一段")
     func restoresLatestSessionPerChat() async throws {
         let store = try await SessionStore(path: ":memory:")
-        let before = Conversations(store: store, model: "fake-model")
+        let before = Conversations(store: store)
         try await before.startIfNeeded(chatID: "1", firstText: "甲")
         try await before.append(.user("甲"), chatID: "1")
         try await before.startIfNeeded(chatID: "2", firstText: "乙")
         try await before.append(.user("乙"), chatID: "2")
 
-        let after = Conversations(store: store, model: "fake-model")
+        let after = Conversations(store: store)
         let restored = try await after.restoreAll()
 
         #expect(Set(restored.map(\.info.chatID)) == ["1", "2"])
@@ -134,7 +136,7 @@ struct ConversationsTests {
     @Test("標籤寫出標題和訊息數")
     func label() {
         let info = SessionInfo(
-            id: "x", chatID: "1", title: "甲", model: "m", createdAt: Date(), updatedAt: Date())
+            id: "x", chatID: "1", title: "甲", createdAt: Date(), updatedAt: Date())
         #expect(ActiveSession(info: info, history: [.user("一"), .assistant("二")]).label == "「甲」（2 則訊息）")
     }
 }

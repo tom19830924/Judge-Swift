@@ -80,6 +80,7 @@ public actor FakeModel: ModelClient {
         }
     }
 
+    public nonisolated let provider: String
     public nonisolated let model: String
     private var replies: [Reply]
     /// 回答之前先等多久。測「等模型回應的期間發生了什麼事」時調大一點；
@@ -87,7 +88,10 @@ public actor FakeModel: ModelClient {
     private let duration: Duration
     public private(set) var requests: [ModelRequest] = []
 
-    public init(model: String = "fake-model", replies: [Reply], duration: Duration = .zero) {
+    public init(
+        provider: String = "fake", model: String = "fake-model", replies: [Reply], duration: Duration = .zero,
+    ) {
+        self.provider = provider
         self.model = model
         self.replies = replies
         self.duration = duration
@@ -186,4 +190,14 @@ extension IncomingMessage {
         return CommandInvocation(
             name: String(name), argument: rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
+}
+
+extension Message {
+    /// 測試比對用：拿掉原文和來源，只比通用的內容。
+    /// 模型的回覆存進對話時會標上是誰產生的，只想確認對話內容時用這個。
+    public var untagged: Message { Message(role: role, content: content) }
+}
+
+extension [Message] {
+    public var untagged: [Message] { map(\.untagged) }
 }

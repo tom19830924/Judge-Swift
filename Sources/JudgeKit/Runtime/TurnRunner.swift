@@ -144,9 +144,7 @@ struct TurnRunner: Sendable {
                     chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return .done
             }
-            try await conversations.append(
-                Message(role: .assistant, content: response.content), chatID: chatID,
-                usage: response.usage)
+            try await conversations.append(response.message(from: model), chatID: chatID)
 
             guard !calls.isEmpty else {
                 // 講完話、沒有要用工具，這一輪就結束

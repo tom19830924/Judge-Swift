@@ -30,6 +30,22 @@ struct TurnRunnerTests {
         #expect(await model.requests[0].tools.map(\.name) == ["fake_tool"])
     }
 
+    @Test("模型的回覆存進對話時標上 provider、模型和原文，下一步送出去的就是這份")
+    func tagsRepliesWithSource() async throws {
+        let call = ToolCall(id: "call-1", name: "fake_tool")
+        let reply = ModelResponse(
+            content: [.toolCall(call)], raw: [["type": "tool_use", "id": "call-1"]], stopReason: .toolUse)
+        let model = FakeModel(provider: "mixroute", model: "claude", replies: [.response(reply), .text("好")])
+        let agent = try await makeAgent(
+            model: model, channel: FakeChannel(), tools: [FakeTool(outcomes: [.output("x")])])
+        await send(agent, "A")
+
+        let stored = await model.requests[1].messages[1]
+        #expect(stored.provider == "mixroute")
+        #expect(stored.model == "claude")
+        #expect(stored.raw == [["type": "tool_use", "id": "call-1"]])
+    }
+
     @Test("模型要求用工具時會執行，結果回給模型再繼續")
     func runsToolAndContinues() async throws {
         let tool = FakeTool(outcomes: [.output("工具輸出")])
@@ -42,7 +58,7 @@ struct TurnRunnerTests {
         // 中間過程不送給用戶，只送最後的回覆
         #expect(await channel.sentTexts == ["做完了"])
         #expect(
-            await model.requests[1].messages == [
+            await model.requests[1].messages.untagged == [
                 .user("A"),
                 Message(
                     role: .assistant,
@@ -139,7 +155,7 @@ struct TurnRunnerTests {
         // 工具呼叫和它的結果都還在，用戶的新訊息併進最後那則用戶訊息
         await send(agent, "B")
         #expect(
-            await model.requests[2].messages == [
+            await model.requests[2].messages.untagged == [
                 .user("A"),
                 Message(role: .assistant, content: [.toolCall(ToolCall(id: "call-1", name: "fake_tool"))]),
                 Message(
@@ -192,7 +208,7 @@ struct TurnRunnerTests {
 
         // 回答併進工具結果那則，維持用戶與模型交替
         #expect(
-            await model.requests[1].messages == [
+            await model.requests[1].messages.untagged == [
                 .user("A"),
                 Message(role: .assistant, content: [.toolCall(ToolCall(id: "call-1", name: "fake_tool"))]),
                 Message(
