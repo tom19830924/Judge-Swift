@@ -46,6 +46,8 @@ public struct OpenAIRequest: Encodable, Sendable {
     /// 要不要讓服務商存這次對話。每次都自己送完整歷史的話設 false
     public var store: Bool
     public var maxOutputTokens: Int
+    /// 要不要用串流回。nil 不送；ChatGPT 訂閱的端點只接受串流
+    public var stream: Bool?
 
     public init(
         model: String, instructions: String?, input: [JSONValue], tools: [OpenAITool]? = nil,
@@ -63,7 +65,7 @@ public struct OpenAIRequest: Encodable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case model, instructions, input, tools, reasoning, include, store
+        case model, instructions, input, tools, reasoning, include, store, stream
         case maxOutputTokens = "max_output_tokens"
     }
 }
