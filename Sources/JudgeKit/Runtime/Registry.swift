@@ -3,7 +3,9 @@ import Foundation
 /// 有哪些模型 API 格式和通訊軟體可以用。
 /// 新增一個：在對應的轉接器寫好定義，再登記到這裡的清單。
 public enum Registry {
-    public static let apis: [ModelAPI] = [AnthropicAPI.definition]
+    public static let apis: [ModelAPI] = [
+        AnthropicAPI.definition, OpenAIAPI.definition, GeminiAPI.definition,
+    ]
     public static let channels: [ChannelDefinition] = [TelegramChannelProvider.definition]
 
     /// 名稱先保留、還沒實作的格式。填了要講清楚是還沒做，不是打錯字。
