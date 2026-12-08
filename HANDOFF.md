@@ -6,44 +6,64 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-08，對應 997fc0d（多模型切換：Anthropic、OpenAI Responses、Gemini）。
+更新時間：2026-12-08，對應 `chatgpt-oauth` 分支（ChatGPT 訂閱登入，**還沒合併回 main**）。
 
-## 剛做完：ChatGPT 訂閱登入（chatgpt-oauth 分支）
+## 現況
 
-provider 加 `"auth": "chatgpt"` 就改用 ChatGPT 帳號（月費訂閱），用 `judge login <代理人>` 走裝置碼登入。
-用的是 Codex CLI 的 OAuth 和 `chatgpt.com/backend-api/codex/responses`，不是公開的 API。
+### 分支
 
-- 2026-12-08 用戶實際走完一次 OAuth 登入（Xcode 跑 `login judge-dev`），token 存在
-  `judge-dev/chatgpt.auth.json`（0600，到 12/18）。實機跑過 chatgpt ↔ mixroute ↔ linkai 交錯，
-  包括同名的 `gpt-6.1-sol` 在 chatgpt 和 mixroute 之間來回，加密推理只送回自己的 provider，都正常。
-- **還沒驗到**：token 過期後自動換新（要等 10 天，或手動改 `expiresAt` 測）；額度用完的錯誤長怎樣。
-- **ChatGPT 端點沒有命中 prompt cache**（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，
-  並把 system prompt 放進開頭的 developer 項目（說 `instructions` 會被接在 input 後面、打斷快取）。
-  訂閱不另外計費，但可能影響額度用量，之後可以照 pi 的做法試。
-- 讀檔和跑指令的工具擋不住 `.env` 和 `*.auth.json`：模型主動去讀的話讀得到。這是現有的設計，還沒處理。
+- `main`：多模型切換（Anthropic、OpenAI Responses、Gemini）、命令列改成 `judge run <代理人>`、`docs/`。
+- `chatgpt-oauth`：在 main 之上多了 ChatGPT 訂閱登入（OpenAIKit、JudgeKit、README、這份 HANDOFF）。
+  build、test、lint 都過，實機驗證過。**要不要合併回 main 等用戶決定**，沒有 push。
 
-## 之前做完：多模型切換
+### 做完的兩件事
 
-同一段對話裡可以一輪換一個模型，跨閘道、跨 API 格式都接得上。設計和理由見
-`docs/schema.md`（設定檔、資料表、組請求的規則、參考了哪些專案），背景見
-`docs/model-switching.md`，三家 API 的實際格式見 `docs/api/`。
+- **多模型切換**：同一段對話裡一輪換一個模型，跨閘道、跨 API 格式都接得上。設計和理由見
+  `docs/schema.md`（設定檔、資料表、組請求的規則、參考了哪些專案），背景見 `docs/model-switching.md`，
+  三家 API 的實際格式見 `docs/api/`。
+- **ChatGPT 訂閱登入**：provider 加 `"auth": "chatgpt"`，用 `judge login <代理人>` 走裝置碼登入，
+  token 存在代理人資料夾的 `<provider id>.auth.json`。用的是 Codex CLI 的 OAuth 和
+  `chatgpt.com/backend-api/codex/responses`，**不是公開的 API**，OpenAI 隨時可能改。
 
-- 5 個 commit：9d01c47（原文和來源）、c6d83c9（providers 陣列和 /model）、
-  ec40894（OpenAIKit、GeminiKit）、f1ef5ae（兩個轉接器）、997fc0d（Gemini 假簽章）。build、test、lint 都過。
-- 2026-12-08 用真的 mixroute 跑過兩次（暫時的小程式，用真的 `Agent`、資料庫和工具，只把 Telegram 換成假的）：
-  同一段對話 Claude → GPT → Gemini → Claude → Gemini → GPT → Claude，暗號、數字、檔案狀態都接得上；
-  Gemini 做到一半被 mixroute 的 500 打斷時，換回 Claude 也能判斷做到哪裡、接著做完。
-  第一次抓到一個 bug（Claude 用 ask 結束一輪後換 Gemini 會缺簽章被拒），997fc0d 修好，第二次驗證通過。
-  資料庫裡每則 assistant 訊息都有 provider、模型和原文，簽章和加密推理都在原文裡。
-- **還沒驗到**：Telegram 介面和讀 `config.json` 這兩段（驗證程式沒有經過它們）。
-- `judge-dev` 的 `config.json` 要改成新格式才起得來（舊格式啟動時會講怎麼改）；
-  `judge.db` 用戶已經刪掉，新版會建新的。
+### 實機驗證過的（2026-12-08）
 
-### 下一步
+用暫時的小程式跑（在 `/tmp/judge-live`，不在 repo；用真的 `Agent`、資料庫、工具和設定檔，只把 Telegram 換成假的）：
 
-1. 用戶改 `judge-dev/config.json`，Telegram 實機跑一輪多模型切換。
-2. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
+- 三個 provider、5 個模型（mixroute 的 Claude / GPT / Gemini、linkai 的 Claude、chatgpt 的 GPT）
+  跑過 21 輪交叉測試，5 個模型之間 20 種換手方向全部出現。暗號、檔案狀態、推算題都對。
+- 同名模型換 provider（Claude：mixroute ↔ linkai；GPT：mixroute ↔ chatgpt）：簽章和加密推理只送回自己的
+  provider，沒有被拒絕。
+- 一次多個工具呼叫（含 Gemini 只有第一個呼叫帶簽章的情況）、工具出錯、`ask` 之後換手（含換給 Gemini）都正常。
+- 某一輪做到一半被 mixroute 的 500 打斷時，對話紀錄停在最後成功的那一步，下一輪換別的模型也能看出做到哪裡。
+- 用戶實際走完一次 ChatGPT 的 OAuth 登入（Xcode 跑 `login judge-dev`），token 有效到 12/18。
+
+### 下一步（依序，動手前都先 ask）
+
+1. 決定 `chatgpt-oauth` 要不要合併回 main。
+2. Telegram 實機跑一輪：啟動改成 `judge run judge-dev`，用 `/model` 在 5 個模型之間換。
+   **Telegram 介面這段還沒驗過**（驗證程式沒有經過它）。
+3. **mixroute 的 Gemini 很不穩**：2026-12-08 的實機測試裡 12 次上場有 6 次回 500（`failed to decode credentials file`），
+   重試 3 次都失敗，那一輪就停在半路，要用戶說「繼續」。可以做的：重試久一點、log 記下重試、
+   失敗時換別的模型接手（Hermes 的 fallback）。用戶還沒決定要不要處理。
+4. ChatGPT 端點沒有命中 prompt cache（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，並把 system prompt
+   放進開頭的 developer 項目（說 `instructions` 會被接在 input 後面、打斷快取）。訂閱不另外計費，
+   但可能比較快吃掉額度。
+5. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
    要給用戶看得懂的訊息；mixroute 模型名稱打錯回 503（`code: model_not_found`），會被重試 3 次。
+
+還沒驗到、但不急的：ChatGPT token 過期後自動換新（要等 12/18，或手動改 `expiresAt` 測）；
+ChatGPT 額度用完的錯誤實際長怎樣。
+
+### 本機環境
+
+- `judge-dev/judge.db` 裡有一段 `chat_id` 是 `live-test` 的測試對話（21 輪交叉測試的結果，用戶要看 db 內容留的）。
+  正式啟動 bot 時會試著把它接回來、通知 `live-test`，送不出去只會記一行 log。不要的話刪掉 `judge.db`。
+- `judge-dev/config.json` 有三個 provider：`mixroute`（Claude / GPT / Gemini）、`linkai`（Claude）、
+  `chatgpt`（`auth: chatgpt`，GPT）。
+- 用戶用 Xcode 跑：Arguments Passed On Launch **一列一個參數**，啟動是 `run`、`judge-dev` 兩列，
+  登入是 `login`、`judge-dev` 兩列。
+- Homebrew 裝的 `judge` 還是舊版（`judge <代理人>` 的寫法），升級後要改打 `judge run <代理人>`。
+- 讀檔和跑指令的工具擋不住 `.env` 和 `*.auth.json`：模型主動去讀的話讀得到。這是現有的設計，還沒處理。
 
 ### mixroute 跟官方規格的差異
 
@@ -58,7 +78,7 @@ provider 加 `"auth": "chatgpt"` 就改用 ChatGPT 帳號（月費訂閱），�
 - /responses 多了 `content_filters`；回應被截斷時 `usage.output_tokens` 是 0。
 - 公司的 key 屬於 vip8 分組，只開了 Anthropic、OpenAI、Google 三家（Grok 等要另外申請）。
 - Gemini 原生要走 `/v1/models/{model}:generateContent`；`/v1beta` 會回
-  `failed to decode credentials file`。Gemini 偶爾回 429 或 500，每步要 5～20 秒。
+  `failed to decode credentials file`。`/v1` 也常回同一個 500（見上面的下一步 3），偶爾 429，每步要 5～70 秒。
 - **沒驗證到**：mixroute /messages 的上下文超長錯誤長怎樣，所以 `isContextTooLong`
   在 mixroute 上能不能抓到還不確定；prompt caching 在 mixroute 上有沒有真的命中。
 
@@ -73,8 +93,10 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
   指令是 `Commands/` 裡各自的 `ChatCommand`、對話狀態和存取是 `Conversations`、
   分批是 `Inbox`、每個聊天室依序處理是 `ChatQueue`。`TurnRunner` 透過 `TurnHost`
   協定跟 Agent 要插話和「可被新訊息中止的模型請求」，不認識佇列。
-- **設定**：`.judge/agents/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`。
-  `config.json` 的 `providers` 列出閘道和模型，每個模型明寫 `api`；key 照 provider id 找 `<ID>_API_KEY`。
+- **設定**：`.judge/agents/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`，
+  用 ChatGPT 登入的話還有 `<provider id>.auth.json`。
+  `config.json` 的 `providers` 列出閘道和模型，每個模型明寫 `api`；key 照 provider id 找 `<ID>_API_KEY`，
+  `auth: chatgpt` 的 provider 不用 key。
 - **換模型**：`/model` 換的是聊天室目前的模型（`ModelSelection`），只存在記憶體、重啟回到預設，
   一輪開始時才讀。每則 assistant 訊息記 provider、模型和原文（`messages.raw`）。
 - **對話**：每個聊天室一段進行中的對話，同一聊天室排隊處理，步數上限（預設 30）到了停下來
@@ -218,6 +240,17 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
   `skip_thought_signature_validator`，不能只補「這一輪」的：用戶的話跟 ask 的工具結果併成一則時，
   Gemini 會把上一輪也算進工具迴圈（實測過，會回 400）。
 - **模型名稱用設定檔的值**，不用回覆裡回傳的：比對原文能不能用時拿的是設定檔的值。
+
+### ChatGPT 訂閱
+
+- **一定要串流**，而且最後的 `response.completed` 裡 `output` 可能是空的：完整的項目要從
+  `response.output_item.done` 收（`OpenAIStream`，Hermes 的做法）；加密推理只出現在 completed 裡時要補回去。
+- **每次換新 token 都會拿到新的 refresh token**，舊的可能就不能用了：換完要馬上存回檔案，
+  同時好幾個請求要換新時只換一次（`ChatGPTSession.refreshed`）。
+- 被拒絕（401）時先重讀 token 檔：用戶可能在 judge 跑著的時候重新登入過，有新的就直接用，不用去換。
+- 換 token 的表單要自己編碼：`URLComponents` 不編碼 `+`，表單會把 `+` 當成空白，token 就壞了。
+- 登入用裝置碼（`auth.openai.com/codex/device`），不用在本機開網頁伺服器接回呼。
+- ChatGPT 登入只能配 `api: openai` 的模型。
 
 ### Telegram
 
