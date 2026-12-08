@@ -209,7 +209,8 @@ public enum GeminiAPI {
                 reason: "只能填 \(efforts.joined(separator: "、"))，現在是「\(effort)」")
         }
         return GeminiModel(
-            client: GeminiClient(baseURL: endpoint.baseURL, apiKey: endpoint.apiKey, model: endpoint.model),
+            client: GeminiClient(
+                baseURL: endpoint.baseURL, apiKey: try endpoint.apiKey(), model: endpoint.model),
             provider: endpoint.provider, thinkingLevel: options.effort)
     }
 }

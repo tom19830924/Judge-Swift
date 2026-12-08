@@ -59,6 +59,35 @@ struct ModelCatalogTests {
         }
     }
 
+    @Test("用 ChatGPT 登入的 provider 不用 key，網址用內建的；還沒登入時記下來，不擋啟動")
+    func buildsChatGPTProvider() throws {
+        let directory = NSTemporaryDirectory()
+        let catalog = try ModelCatalog.build(
+            providers: [
+                Config.Provider(
+                    id: "chatgpt-test", auth: "chatgpt", models: [.init(model: "gpt", api: "openai")])
+            ],
+            secrets: [:], authDirectory: directory)
+        let client = try #require(catalog.defaultOption.client as? OpenAIModel)
+        #expect(client.provider == "chatgpt-test")
+        #expect(client.client.baseURL == "https://chatgpt.com/backend-api")
+        #expect(catalog.secretKeys.isEmpty)
+        #expect(catalog.loginRequired == ["chatgpt-test"])
+        #expect(ModelCatalog.tokenPath(for: "chatgpt-test", in: "/a") == "/a/chatgpt-test.auth.json")
+    }
+
+    @Test("ChatGPT 登入只能配 api 是 openai 的模型")
+    func chatGPTOnlyForOpenAI() {
+        #expect(throws: InvalidSetting.self) {
+            _ = try ModelCatalog.build(
+                providers: [
+                    Config.Provider(
+                        id: "chatgpt", auth: "chatgpt", models: [.init(model: "c", api: "anthropic")])
+                ],
+                secrets: [:], authDirectory: NSTemporaryDirectory())
+        }
+    }
+
     @Test("模型參數會傳到用戶端")
     func passesOptions() throws {
         let entry = Config.ModelEntry(model: "claude-a", api: "anthropic", options: ["thinking": true])

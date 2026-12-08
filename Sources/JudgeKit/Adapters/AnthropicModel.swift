@@ -205,7 +205,7 @@ public enum AnthropicAPI {
         let options = try endpoint.options.decode(AnthropicOptions.self, owner: endpoint.label)
         return AnthropicModel(
             client: AnthropicClient(
-                baseURL: endpoint.baseURL, apiKey: endpoint.apiKey, model: endpoint.model),
+                baseURL: endpoint.baseURL, apiKey: try endpoint.apiKey(), model: endpoint.model),
             provider: endpoint.provider,
             promptCache: options.promptCache ?? true,
             thinking: options.thinking,

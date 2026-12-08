@@ -15,19 +15,31 @@ public struct Config: Codable, Sendable, Equatable {
         }
     }
 
-    /// 一個模型閘道：一組網址加一把 key，底下列出可以用的模型。
-    /// key 照 `id` 去 .env 找（見 ``ModelCatalog/keyName(for:)``）。
+    /// 一個模型閘道：一組網址加一種身分證明，底下列出可以用的模型。
+    ///
+    /// 身分證明預設是 key，照 `id` 去 .env 找（見 ``ModelCatalog/keyName(for:)``）；
+    /// `auth` 是 `chatgpt` 時改用 ChatGPT 帳號登入（`judge login`），不用 key，網址也可以省略。
     public struct Provider: Codable, Sendable, Equatable {
         /// provider 的名稱，要唯一。訊息記錄「是誰產生的」用的就是它
         public var id: String
-        public var baseURL: String
+        /// 用 key 的 provider 一定要寫；用 ChatGPT 登入的可以省略，用內建的網址
+        public var baseURL: String?
+        /// nil 是用 key；目前只認得 `chatgpt`
+        public var auth: String?
         public var models: [ModelEntry]
 
-        public init(id: String, baseURL: String, models: [ModelEntry]) {
+        /// ChatGPT 帳號登入
+        public static let chatGPTAuth = "chatgpt"
+
+        public init(id: String, baseURL: String? = nil, auth: String? = nil, models: [ModelEntry]) {
             self.id = id
             self.baseURL = baseURL
+            self.auth = auth
             self.models = models
         }
+
+        /// 要用 ChatGPT 帳號登入的 provider
+        public var usesChatGPTLogin: Bool { auth == Self.chatGPTAuth }
     }
 
     /// 一個可以用的模型：名稱、走哪種 API 格式，其餘欄位都是這個模型的參數
@@ -123,6 +135,12 @@ public struct Config: Codable, Sendable, Equatable {
             guard !provider.id.isEmpty else { return "有 provider 沒有 id" }
             guard seen.insert(provider.id).inserted else { return "id 重複：\(provider.id)" }
             guard !provider.models.isEmpty else { return "\(provider.id) 至少要列一個模型" }
+            if let auth = provider.auth, auth != Provider.chatGPTAuth {
+                return "\(provider.id) 的 auth 只能填 \(Provider.chatGPTAuth)，現在是「\(auth)」"
+            }
+            if provider.auth == nil, provider.baseURL?.isEmpty ?? true {
+                return "\(provider.id) 少了 baseURL（用 key 的 provider 一定要寫網址）"
+            }
         }
         return nil
     }

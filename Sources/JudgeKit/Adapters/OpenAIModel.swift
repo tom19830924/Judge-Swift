@@ -192,8 +192,17 @@ public enum OpenAIAPI {
                 owner: endpoint.label, key: "effort",
                 reason: "只能填 \(efforts.joined(separator: "、"))，現在是「\(effort)」")
         }
+        // ChatGPT 登入的 token 會換新，每次請求都向 session 要目前的
+        let authorization: OpenAIAuthorization
+        switch endpoint.auth {
+        case .apiKey(let key):
+            authorization = .apiKey(key)
+        case .chatGPT(let session):
+            authorization = .chatGPT { forceRefresh in try await session.tokens(forceRefresh: forceRefresh) }
+        }
         return OpenAIModel(
-            client: OpenAIClient(baseURL: endpoint.baseURL, apiKey: endpoint.apiKey, model: endpoint.model),
+            client: OpenAIClient(
+                baseURL: endpoint.baseURL, authorization: authorization, model: endpoint.model),
             provider: endpoint.provider, effort: options.effort)
     }
 }

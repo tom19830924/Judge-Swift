@@ -94,6 +94,24 @@ struct ConfigTests {
         }
     }
 
+    @Test("用 ChatGPT 登入的 provider 可以不寫 baseURL；用 key 的一定要寫；auth 只認得 chatgpt")
+    func validatesAuth() throws {
+        let chatGPT = try load(
+            #"""
+            {"providers":[{"id":"chatgpt","auth":"chatgpt","models":[{"model":"gpt","api":"openai"}]}],
+            "channel":{"id":"telegram","settings":{}}}
+            """#)
+        #expect(chatGPT.providers[0].usesChatGPTLogin)
+        #expect(chatGPT.providers[0].baseURL == nil)
+
+        let noURL =
+            #"{"providers":[{"id":"p","models":[{"model":"m","api":"anthropic"}]}],"channel":{"id":"telegram","settings":{}}}"#
+        #expect(throws: RuntimeError.self) { try load(noURL) }
+        let badAuth =
+            #"{"providers":[{"id":"p","auth":"oauth","models":[{"model":"m","api":"openai"}]}],"channel":{"id":"telegram","settings":{}}}"#
+        #expect(throws: RuntimeError.self) { try load(badAuth) }
+    }
+
     @Test("舊格式的設定檔直接講怎麼改")
     func explainsOldFormat() {
         let json =

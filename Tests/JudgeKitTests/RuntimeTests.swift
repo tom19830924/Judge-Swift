@@ -1,5 +1,7 @@
 import Foundation
 import Foundry
+import OpenAIKit
+import TestSupport
 import Testing
 
 @testable import JudgeKit
@@ -119,6 +121,73 @@ struct RuntimeTests {
     func rejectsExtraArguments() {
         #expect(parseError(["run", "demo", "xxx"], cwd: "/")?.contains("多了不認識的參數：xxx") == true)
         #expect(parseError(["help", "run"], cwd: "/")?.contains("多了不認識的參數：run") == true)
+    }
+
+    @Test("login 加代理人名稱，--provider 可以省略")
+    func parsesLogin() throws {
+        #expect(try Runtime.parse(["login", "demo"], cwd: "/") == .login(agent: "demo", provider: nil))
+        #expect(
+            try Runtime.parse(["login", "demo", "--provider", "chatgpt"], cwd: "/")
+                == .login(agent: "demo", provider: "chatgpt"))
+        #expect(parseError(["login"], cwd: "/")?.contains("login 後面要接代理人名稱") == true)
+        #expect(parseError(["login", "demo", "--provider"], cwd: "/")?.contains("--provider 後面要接") == true)
+        #expect(parseError(["login", "demo", "--x"], cwd: "/")?.contains("多了不認識的參數") == true)
+    }
+
+    @Test("沒指定 provider 時，只有一個要登入的才自動選；指定的要是用 ChatGPT 登入的")
+    func choosesLoginTarget() throws {
+        let key = Config.Provider(id: "mixroute", baseURL: "https://x", models: [])
+        let one = Config.Provider(id: "chatgpt", auth: "chatgpt", models: [])
+        let two = Config.Provider(id: "chatgpt2", auth: "chatgpt", models: [])
+        #expect(try Runtime.loginTarget(in: [key, one], requested: nil).id == "chatgpt")
+        #expect(try Runtime.loginTarget(in: [key, one, two], requested: "chatgpt2").id == "chatgpt2")
+        #expect(throws: RuntimeError.self) { try Runtime.loginTarget(in: [key], requested: nil) }
+        #expect(throws: RuntimeError.self) { try Runtime.loginTarget(in: [one, two], requested: nil) }
+        #expect(throws: RuntimeError.self) { try Runtime.loginTarget(in: [key, one], requested: "mixroute") }
+        #expect(throws: RuntimeError.self) { try Runtime.loginTarget(in: [key, one], requested: "nope") }
+    }
+
+    @Test("完整登入：印出網址和代碼，登入完成後 token 存進代理人資料夾")
+    func logsIn() async throws {
+        let models = #"[{"model":"claude-test","api":"anthropic"}]"#
+        let config =
+            #"{"providers":[{"id":"mixroute","baseURL":"https://x","models":"# + models + #"},"#
+            + #"{"id":"chatgpt","auth":"chatgpt","models":[{"model":"gpt","api":"openai"}]}],"#
+            + #""channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}"#
+        try await withAgent(config: config) { cwd in
+            let transport = FakeTransport(replies: [
+                .json(#"{"device_auth_id":"D1","user_code":"ABCD-1234","interval":1}"#),
+                .json(#"{"authorization_code":"C1","code_verifier":"V1"}"#),
+                tokenReply(refresh: "R1"),
+            ])
+            let printed = Printed()
+            try await Runtime.login(
+                agent: "demo", provider: nil, cwd: cwd, output: printed.append,
+                auth: ChatGPTAuth(transport: transport, sleep: { _ in }))
+            #expect(printed.text.contains("https://auth.openai.com/codex/device"))
+            #expect(printed.text.contains("ABCD-1234"))
+            #expect(printed.text.contains("登入完成"))
+            let saved = try ChatGPTSession.load(from: cwd + "/.judge/agents/demo/chatgpt.auth.json")
+            #expect(saved?.refreshToken == "R1")
+
+            // 登入之後啟動，不會再提醒要登入
+            let launch = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
+            #expect(!launch.banner.contains("還沒登入"))
+            launch.lock.release()
+        }
+    }
+
+    @Test("有 provider 還沒登入時，啟動照樣成功，但提醒要登入")
+    func remindsToLogin() async throws {
+        let config =
+            #"{"providers":[{"id":"chatgpt","auth":"chatgpt","models":[{"model":"gpt","api":"openai"}]}],"#
+            + #""channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}"#
+        try await withAgent(config: config) { cwd in
+            let launch = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
+            #expect(launch.banner.contains("chatgpt 還沒登入"))
+            #expect(launch.banner.contains("judge login demo --provider chatgpt"))
+            launch.lock.release()
+        }
     }
 
     @Test("找不到 .judge 時說明只印用法")

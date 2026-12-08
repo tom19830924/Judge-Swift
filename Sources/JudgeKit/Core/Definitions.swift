@@ -194,22 +194,45 @@ public struct ModelAPI: Sendable {
     }
 }
 
-/// 建一個模型用戶端需要的全部東西：哪個閘道、網址、key、模型和它的參數
+/// 建一個模型用戶端需要的全部東西：哪個閘道、網址、身分證明、模型和它的參數
 public struct ModelEndpoint: Sendable {
+    /// 怎麼證明身分
+    public enum Auth: Sendable {
+        /// .env 裡的 key
+        case apiKey(String)
+        /// ChatGPT 帳號登入，token 由它提供
+        case chatGPT(ChatGPTSession)
+    }
+
     /// 設定檔的 provider id，用戶端要標在它產生的訊息上
     public var provider: String
     public var baseURL: String
-    public var apiKey: String
+    public var auth: Auth
     public var model: String
     /// 已經對照過 ``ModelAPI/options``，只剩認得的 key
     public var options: Settings
 
-    public init(provider: String, baseURL: String, apiKey: String, model: String, options: Settings = [:]) {
+    public init(provider: String, baseURL: String, auth: Auth, model: String, options: Settings = [:]) {
         self.provider = provider
         self.baseURL = baseURL
-        self.apiKey = apiKey
+        self.auth = auth
         self.model = model
         self.options = options
+    }
+
+    /// 用 key 的簡便寫法
+    public init(provider: String, baseURL: String, apiKey: String, model: String, options: Settings = [:]) {
+        self.init(provider: provider, baseURL: baseURL, auth: .apiKey(apiKey), model: model, options: options)
+    }
+
+    /// 只吃 key 的 API 用：ChatGPT 登入只對 OpenAI 的格式有用
+    /// - Throws: ``InvalidSetting`` 如果這個 provider 是用 ChatGPT 登入
+    public func apiKey() throws -> String {
+        guard case .apiKey(let key) = auth else {
+            throw InvalidSetting(
+                owner: label, key: "auth", reason: "用 ChatGPT 登入的 provider 只能用 api 是 openai 的模型")
+        }
+        return key
     }
 
     /// 錯誤訊息裡怎麼稱呼這個模型

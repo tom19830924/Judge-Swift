@@ -1,10 +1,13 @@
 import Foundation
 import Foundry
+import OpenAIKit
 
 /// 命令列要做的事。照命令列工具的慣例，動作在前、對象在後，選項用 `-` 開頭。
 public enum CommandLineAction: Sendable, Equatable {
     /// `judge run <代理人>`
     case run(agent: String)
+    /// `judge login <代理人> [--provider <id>]`：用 ChatGPT 帳號登入
+    case login(agent: String, provider: String?)
     /// `judge help`、`judge -h`、`judge --help`
     case help
 }
@@ -41,6 +44,8 @@ public enum Runtime {
             output(usage(cwd: cwd))
         case .run(let agent):
             try await run(agent: agent, cwd: cwd, logger: logger)
+        case .login(let agent, let provider):
+            try await login(agent: agent, provider: provider, cwd: cwd, output: output)
         }
     }
 
@@ -61,6 +66,21 @@ public enum Runtime {
             }
             try requireNoExtra(Array(rest.dropFirst()), cwd: cwd)
             return .run(agent: agent)
+        case "login":
+            guard let agent = rest.first, !agent.hasPrefix("-") else {
+                throw RuntimeError.message("login 後面要接代理人名稱\n\n\(usage(cwd: cwd))")
+            }
+            var options = Array(rest.dropFirst())
+            var provider: String?
+            if options.first == "--provider" {
+                guard options.count >= 2, !options[1].hasPrefix("-") else {
+                    throw RuntimeError.message("--provider 後面要接 provider 的 id\n\n\(usage(cwd: cwd))")
+                }
+                provider = options[1]
+                options.removeFirst(2)
+            }
+            try requireNoExtra(options, cwd: cwd)
+            return .login(agent: agent, provider: provider)
         default:
             // 多半是照舊寫法直接打代理人名稱，直接告訴他新的寫法
             throw RuntimeError.message(
@@ -78,8 +98,9 @@ public enum Runtime {
     public static func usage(cwd: String) -> String {
         let lines = """
             用法：
-              judge run <代理人>    啟動代理人
-              judge help            顯示這份說明（也可以打 -h 或 --help）
+              judge run <代理人>                          啟動代理人
+              judge login <代理人> [--provider <id>]      用 ChatGPT 帳號登入（auth 是 chatgpt 的 provider）
+              judge help                                  顯示這份說明（也可以打 -h 或 --help）
             """
         guard let home = try? AgentPaths.resolveHome(cwd: cwd) else { return lines }
         return lines + "\n\n" + agentsHint(home: home)
@@ -135,7 +156,9 @@ public enum Runtime {
         var launched = false
         defer { if !launched { lock.release() } }
 
-        let catalog = try ModelCatalog.build(providers: config.providers, secrets: secrets)
+        let catalog = try ModelCatalog.build(
+            providers: config.providers, secrets: secrets, authDirectory: paths.dir,
+            loginCommand: { "judge login \(name) --provider \($0)" })
         let channelKind = try Registry.channel(id: config.channel.id)
         let channel = try channelKind.create(
             channelKind.fields.resolve(
@@ -168,8 +191,68 @@ public enum Runtime {
             lock: lock,
             // 啟動只報一行，確認跑起來了、用的是哪個代理人和預設模型
             banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(catalog.defaultOption.label)，"
-                + "共 \(catalog.options.count) 個模型）\n工作目錄：\(cwd)",
+                + "共 \(catalog.options.count) 個模型）\n工作目錄：\(cwd)"
+                + catalog.loginRequired.map {
+                    "\n⚠️ \($0) 還沒登入，用到它的模型會失敗：judge login \(name) --provider \($0)"
+                }
+                .joined(),
         )
+    }
+
+    // MARK: - 登入
+
+    /// 用 ChatGPT 帳號登入：印出網址和代碼，等用戶在網頁上登入完成，把 token 存進代理人資料夾。
+    ///
+    /// 不佔代理人的鎖：judge 正在跑的時候也能登入。它不用重啟，
+    /// 下次用到這個 provider 時讀不到 token、或被拒絕時會重讀檔案。
+    public static func login(
+        agent name: String, provider: String?, cwd: String = FileManager.default.currentDirectoryPath,
+        output: @Sendable (String) -> Void = { print($0) }, auth: ChatGPTAuth = ChatGPTAuth(),
+    ) async throws {
+        let home = try AgentPaths.resolveHome(cwd: cwd)
+        let paths = try AgentPaths(home: home, name: name)
+        guard FileManager.default.fileExists(atPath: paths.dir) else {
+            throw RuntimeError.message("找不到代理人「\(name)」（\(paths.dir)）\n\(agentsHint(home: home))")
+        }
+        let target = try loginTarget(in: try Config.load(from: paths.config).providers, requested: provider)
+        let code = try await auth.requestDeviceCode()
+        output(
+            """
+            用 ChatGPT 帳號登入 \(target.id)：
+              1. 打開 \(ChatGPTAuth.verificationURL)
+              2. 輸入代碼：\(code.userCode)
+            代碼 15 分鐘內有效，登入完成後這裡會自動繼續……
+            """)
+        let tokens = try await auth.waitForLogin(code)
+        let path = ModelCatalog.tokenPath(for: target.id, in: paths.dir)
+        try ChatGPTSession.save(tokens, to: path)
+        output("登入完成，token 存在 \(path)。judge 正在跑的話不用重啟，下次用到 \(target.id) 時會自己讀。")
+    }
+
+    /// 要登入哪個 provider。沒指定時，設定檔裡剛好只有一個要登入的才自動選它，有好幾個就要指定
+    static func loginTarget(in providers: [Config.Provider], requested: String?) throws -> Config.Provider {
+        if let requested {
+            guard let found = providers.first(where: { $0.id == requested }) else {
+                throw RuntimeError.message(
+                    "設定檔裡沒有 provider「\(requested)」。有的是：\(providers.map(\.id).joined(separator: "、"))")
+            }
+            guard found.usesChatGPTLogin else {
+                throw RuntimeError.message(
+                    "\(requested) 不是用 ChatGPT 登入的 provider（它的 auth 要設成 \(Config.Provider.chatGPTAuth)）")
+            }
+            return found
+        }
+        let candidates = providers.filter(\.usesChatGPTLogin)
+        switch candidates.count {
+        case 0:
+            throw RuntimeError.message(
+                "設定檔裡沒有要登入的 provider。要用 ChatGPT 帳號的話，在 provider 加上 \"auth\": \"chatgpt\"")
+        case 1:
+            return candidates[0]
+        default:
+            throw RuntimeError.message(
+                "有好幾個要登入的 provider（\(candidates.map(\.id).joined(separator: "、"))），用 --provider 指定是哪一個")
+        }
     }
 
     /// 讓 Ctrl+C（SIGINT）和 SIGTERM 先把正在跑的指令整串殺掉，再結束自己。
