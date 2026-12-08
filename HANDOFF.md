@@ -8,7 +8,21 @@
 
 更新時間：2026-12-08，對應 997fc0d（多模型切換：Anthropic、OpenAI Responses、Gemini）。
 
-## 剛做完：多模型切換
+## 剛做完：ChatGPT 訂閱登入（chatgpt-oauth 分支）
+
+provider 加 `"auth": "chatgpt"` 就改用 ChatGPT 帳號（月費訂閱），用 `judge login <代理人>` 走裝置碼登入。
+用的是 Codex CLI 的 OAuth 和 `chatgpt.com/backend-api/codex/responses`，不是公開的 API。
+
+- 2026-12-08 用戶實際走完一次 OAuth 登入（Xcode 跑 `login judge-dev`），token 存在
+  `judge-dev/chatgpt.auth.json`（0600，到 12/18）。實機跑過 chatgpt ↔ mixroute ↔ linkai 交錯，
+  包括同名的 `gpt-6.1-sol` 在 chatgpt 和 mixroute 之間來回，加密推理只送回自己的 provider，都正常。
+- **還沒驗到**：token 過期後自動換新（要等 10 天，或手動改 `expiresAt` 測）；額度用完的錯誤長怎樣。
+- **ChatGPT 端點沒有命中 prompt cache**（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，
+  並把 system prompt 放進開頭的 developer 項目（說 `instructions` 會被接在 input 後面、打斷快取）。
+  訂閱不另外計費，但可能影響額度用量，之後可以照 pi 的做法試。
+- 讀檔和跑指令的工具擋不住 `.env` 和 `*.auth.json`：模型主動去讀的話讀得到。這是現有的設計，還沒處理。
+
+## 之前做完：多模型切換
 
 同一段對話裡可以一輪換一個模型，跨閘道、跨 API 格式都接得上。設計和理由見
 `docs/schema.md`（設定檔、資料表、組請求的規則、參考了哪些專案），背景見
@@ -66,6 +80,8 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - **對話**：每個聊天室一段進行中的對話，同一聊天室排隊處理，步數上限（預設 30）到了停下來
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
 - **指令**：`/new`、`/resume`、`/rename`、`/model`、`/status`，啟動時註冊成 Telegram 的指令選單。
+- **命令列**：`judge run <代理人>` 啟動、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
+  一律要寫動作，舊的 `judge <代理人>` 不再接受。Xcode 的 Arguments Passed On Launch 一列一個參數。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
 - **推理**：模型的 `thinking`（只有 anthropic）和 `effort`，不寫就不送、交給模型預設。
   推理的摘要存進通用內容，簽章、加密推理在原文裡，同 provider、同模型時原樣送回，log 記前 80 字。
