@@ -13,8 +13,10 @@
 ## 跑起來
 
 ```
-swift run judge <代理人名稱>
+swift run judge run <代理人名稱>
 ```
+
+`judge help`（或 `-h`、`--help`）列出所有用法和可用的代理人。
 
 執行位置底下要有 `.judge/agents/<代理人名稱>/`，裡面放：
 
@@ -75,7 +77,7 @@ swift run judge <代理人名稱>
 ## 本機安裝（Homebrew）
 
 開發期間用一個只在本機的 tap，讓 brew 從這個 repo 編 release 版，
-裝好後在任何資料夾都能直接打 `judge <代理人名稱>`。
+裝好後在任何資料夾都能直接打 `judge run <代理人名稱>`。
 
 這個 tap 跟正式 release 用的 `tom19830924/tap` 無關，不會 push 到任何地方。
 

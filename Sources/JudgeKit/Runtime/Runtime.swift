@@ -1,6 +1,14 @@
 import Foundation
 import Foundry
 
+/// 命令列要做的事。照命令列工具的慣例，動作在前、對象在後，選項用 `-` 開頭。
+public enum CommandLineAction: Sendable, Equatable {
+    /// `judge run <代理人>`
+    case run(agent: String)
+    /// `judge help`、`judge -h`、`judge --help`
+    case help
+}
+
 /// 程式進入點的實作：解析參數、讀設定、組裝、開始收訊息。
 public enum Runtime {
     /// 組好但還沒開始跑的代理人。拆出來是為了讓「準備」可以單獨測試，不用真的連線。
@@ -15,12 +23,74 @@ public enum Runtime {
         public var banner: String
     }
 
-    public static func run(
+    /// 解析命令列，執行對應的動作。
+    /// - Parameters:
+    ///   - arguments: 不含程式名稱的參數
+    ///   - cwd: 執行位置，底下要有 `.judge`
+    ///   - logger: 啟動代理人時用的 log
+    ///   - output: 說明這類正常輸出印在哪裡
+    /// - Throws: ``RuntimeError`` 如果參數不對（訊息裡附用法），或啟動失敗
+    public static func main(
         arguments: [String],
         cwd: String = FileManager.default.currentDirectoryPath,
         logger: Logger = .standard,
+        output: @Sendable (String) -> Void = { print($0) },
     ) async throws {
-        let launch = try await prepare(arguments: arguments, cwd: cwd, logger: logger)
+        switch try parse(arguments, cwd: cwd) {
+        case .help:
+            output(usage(cwd: cwd))
+        case .run(let agent):
+            try await run(agent: agent, cwd: cwd, logger: logger)
+        }
+    }
+
+    /// 解析命令列。看不懂的一律丟錯，訊息附上用法：猜錯比報錯更糟。
+    /// 什麼都沒打也算錯：說明照樣印出來，但結束碼要是失敗，腳本才分得出來。
+    public static func parse(_ arguments: [String], cwd: String) throws -> CommandLineAction {
+        guard let action = arguments.first else {
+            throw RuntimeError.message(usage(cwd: cwd))
+        }
+        let rest = Array(arguments.dropFirst())
+        switch action {
+        case "help", "-h", "--help":
+            try requireNoExtra(rest, cwd: cwd)
+            return .help
+        case "run":
+            guard let agent = rest.first, !agent.hasPrefix("-") else {
+                throw RuntimeError.message("run 後面要接代理人名稱\n\n\(usage(cwd: cwd))")
+            }
+            try requireNoExtra(Array(rest.dropFirst()), cwd: cwd)
+            return .run(agent: agent)
+        default:
+            // 多半是照舊寫法直接打代理人名稱，直接告訴他新的寫法
+            throw RuntimeError.message(
+                "不認識的動作：\(action)。要啟動代理人請打：judge run \(action)\n\n\(usage(cwd: cwd))")
+        }
+    }
+
+    static func requireNoExtra(_ extra: [String], cwd: String) throws {
+        guard extra.isEmpty else {
+            throw RuntimeError.message("多了不認識的參數：\(extra.joined(separator: " "))\n\n\(usage(cwd: cwd))")
+        }
+    }
+
+    /// 說明。找得到 `.judge` 時順便列出有哪些代理人，找不到就只印用法
+    public static func usage(cwd: String) -> String {
+        let lines = """
+            用法：
+              judge run <代理人>    啟動代理人
+              judge help            顯示這份說明（也可以打 -h 或 --help）
+            """
+        guard let home = try? AgentPaths.resolveHome(cwd: cwd) else { return lines }
+        return lines + "\n\n" + agentsHint(home: home)
+    }
+
+    public static func run(
+        agent: String,
+        cwd: String = FileManager.default.currentDirectoryPath,
+        logger: Logger = .standard,
+    ) async throws {
+        let launch = try await prepare(agent: agent, cwd: cwd, logger: logger)
         defer { launch.lock.release() }
         logger.log(launch.banner)
         let agent = launch.agent
@@ -42,16 +112,13 @@ public enum Runtime {
         }
     }
 
-    /// 解析參數、讀設定、組裝出代理人。不會發出任何網路請求。
+    /// 讀設定、組裝出代理人。不會發出任何網路請求。
     public static func prepare(
-        arguments: [String],
+        agent name: String,
         cwd: String = FileManager.default.currentDirectoryPath,
         logger: Logger = .standard,
     ) async throws -> Launch {
         let home = try AgentPaths.resolveHome(cwd: cwd)
-        guard let name = arguments.first, !name.hasPrefix("-") else {
-            throw RuntimeError.message("用法：judge <代理人名稱>\n\(agentsHint(home: home))")
-        }
         let paths = try AgentPaths(home: home, name: name)
         guard FileManager.default.fileExists(atPath: paths.dir) else {
             throw RuntimeError.message("找不到代理人「\(name)」（\(paths.dir)）\n\(agentsHint(home: home))")

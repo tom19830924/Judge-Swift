@@ -7,7 +7,7 @@ import JudgeKit
 struct JudgeCommand {
     static func main() async {
         do {
-            try await Runtime.run(arguments: Array(CommandLine.arguments.dropFirst()))
+            try await Runtime.main(arguments: Array(CommandLine.arguments.dropFirst()))
         } catch {
             FileHandle.standardError.write(Data((error.readableMessage + "\n").utf8))
             exit(1)
