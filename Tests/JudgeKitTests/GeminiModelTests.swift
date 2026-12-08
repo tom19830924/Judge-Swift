@@ -85,7 +85,7 @@ struct GeminiModelTests {
         #expect(contents[1].parts == [["text": "", "thoughtSignature": "SIG"]])
     }
 
-    @Test("別家的回覆：推理不送；這一輪的工具呼叫補上假簽章，之前的輪不用")
+    @Test("別家的回覆：推理不送；每個沒簽章的工具呼叫都補假簽章，不只這一輪的")
     func convertsForeignMessages() {
         let earlier = Message(
             role: .assistant, content: [.toolCall(ToolCall(id: "toolu_0", name: "t"))], provider: "p",
@@ -101,12 +101,21 @@ struct GeminiModelTests {
             .user("一"), earlier, .toolResults([ToolResult(callID: "toolu_0", content: "好")]),
             .user("二"), current,
         ])
-        let earlierCall = contents[1].parts[0]
-        #expect(earlierCall["thoughtSignature"] == nil)
+        // 實測過：上一輪的工具結果跟用戶的新訊息併成一則時，Gemini 也要求上一輪的呼叫有簽章
+        #expect(contents[1].parts[0]["thoughtSignature"] == .string(GeminiModel.placeholderSignature))
         // 推理被拿掉，只剩工具呼叫
         #expect(contents[4].parts.count == 1)
         #expect(contents[4].parts[0]["functionCall"] == ["name": "t", "args": ["a": 1], "id": "toolu_1"])
         #expect(contents[4].parts[0]["thoughtSignature"] == .string(GeminiModel.placeholderSignature))
+    }
+
+    @Test("自己的工具呼叫已經有真的簽章，不會被假簽章蓋掉")
+    func keepsRealSignatures() {
+        let own = Message(
+            role: .assistant, content: [.toolCall(ToolCall(id: "call_1", name: "t"))],
+            raw: [["functionCall": ["name": "t", "id": "call_1"], "thoughtSignature": "REAL"]],
+            provider: "mixroute", model: "gemini-test")
+        #expect(adapter.contents([.user("嗨"), own])[1].parts[0]["thoughtSignature"] == "REAL")
     }
 
     @Test("工具結果帶上工具名稱；呼叫送出時沒帶 id，結果也不帶")

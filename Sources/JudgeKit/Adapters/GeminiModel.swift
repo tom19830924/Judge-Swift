@@ -15,8 +15,12 @@ public struct GeminiModel: ModelClient {
     /// nil 不送，交給模型預設
     let thinkingLevel: String?
 
-    /// Google 文件給的假簽章：同一輪裡的工具呼叫沒有簽章會被拒絕，
-    /// 別家產生的工具呼叫拿不到真的簽章，用它頂替（Goose、Pydantic AI 的做法）
+    /// Google 文件給的假簽章：別家產生的工具呼叫拿不到真的簽章，用它頂替（Pydantic AI 的做法）。
+    ///
+    /// 每個沒有簽章的工具呼叫都補，不只「這一輪」的：Gemini 認定的「這一輪」跟我們想的不一樣。
+    /// 實測（2026-12-08，mixroute + gemini-4-argon）：上一輪最後呼叫 ask 時，用戶的下一句話會跟
+    /// ask 的工具結果併成同一則，Gemini 把它當成工具迴圈的延續，要求上一輪別家的工具呼叫也要有簽章。
+    /// 舊的輪沒有簽章也接受，所以全部補上沒有副作用，也不用去猜它怎麼切輪。
     static let placeholderSignature = "skip_thought_signature_validator"
 
     public init(client: GeminiClient, provider: String, thinkingLevel: String? = nil) {
@@ -51,13 +55,8 @@ public struct GeminiModel: ModelClient {
     /// 呼叫送出去時有沒有帶 id 也要記：沒帶 id 的呼叫，結果也不能帶。
     func contents(_ messages: [Message]) -> [GeminiContent] {
         var calls: [String: (name: String, sentID: Bool)] = [:]
-        // 「這一輪」從最後一則有文字的用戶訊息開始，簽章只有這一輪的工具呼叫需要
-        let turnStart = messages.lastIndex { message in
-            message.role == .user
-                && message.content.contains { if case .text = $0 { return true } else { return false } }
-        }
         var result: [GeminiContent] = []
-        for (index, message) in messages.enumerated() {
+        for message in messages {
             var parts: [JSONValue]
             if message.role == .user {
                 parts = message.content.compactMap { Self.userPart($0, calls: calls) }
@@ -69,8 +68,7 @@ public struct GeminiModel: ModelClient {
                     guard case .toolCall(let call) = block else { continue }
                     calls[call.id] = (call.name, part["functionCall"]?["id"] != nil)
                 }
-                parts = pairs.map(\.part)
-                if let turnStart, index > turnStart { parts = parts.map(Self.signed) }
+                parts = pairs.map(\.part).map(Self.signed)
             }
             guard !parts.isEmpty else { continue }
             result.append(GeminiContent(role: message.role == .user ? "user" : "model", parts: parts))
