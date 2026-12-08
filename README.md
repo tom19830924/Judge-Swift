@@ -8,6 +8,8 @@
 
 對話紀錄存在 SQLite，重啟會接回上次那段。`/new` 開新的一段，`/resume` 切回舊的。
 
+同一段對話裡可以一輪換一個模型（`/model`），Claude、GPT、Gemini 之間來回換，上下文都接得上。
+
 ## 跑起來
 
 ```
@@ -16,7 +18,7 @@ swift run judge <代理人名稱>
 
 執行位置底下要有 `.judge/agents/<代理人名稱>/`，裡面放：
 
-- `config.json` — 用哪個服務商和通訊軟體
+- `config.json` — 用哪些模型和通訊軟體
 - `.env` — API key、bot token（不要進版控）
 - `IDENTITY.md` — 代理人的身分、人格、規則（可選）
 - `judge.db` — 對話紀錄，自動建立（不要進版控）
@@ -26,22 +28,45 @@ swift run judge <代理人名稱>
 
 ```json
 {
-  "provider": { "id": "mixroute", "settings": { "model": "claude-opus-5" } },
+  "providers": [
+    {
+      "id": "mixroute",
+      "baseURL": "https://api.mixroute.ai",
+      "models": [
+        { "model": "claude-opus-5", "api": "anthropic", "thinking": true, "effort": "high" },
+        { "model": "gpt-6.1-sol", "api": "openai", "effort": "high" },
+        { "model": "gemini-4-argon", "api": "gemini" }
+      ]
+    }
+  ],
   "channel": { "id": "telegram", "settings": { "allowedUserIds": "123456789" } },
   "maxSteps": 30
 }
 ```
 
-`maxSteps` 是一則訊息最多做幾輪推論（每輪可以呼叫工具），可以不寫，預設 30。
+- `providers`：一個 provider 是一個閘道（網址加一把 key）。key 照 `id` 去 `.env` 找
+  `<ID 大寫>_API_KEY`，例如 `MIXROUTE_API_KEY`。
+- `models`：這個閘道上可以用的模型。**第一個 provider 的第一個模型是預設**，其他的用 `/model` 換。
+- `api`：這個模型走哪種 API 格式，每個模型都要寫：
+  - `anthropic` — Anthropic Messages（`/v1/messages`）
+  - `openai` — OpenAI Responses（`/v1/responses`）
+  - `gemini` — Gemini 原生（`/v1/models/{model}:generateContent`）
+  - `openai-compatible`（`/v1/chat/completions`）名稱保留、還不支援
+- `maxSteps` 是一則訊息最多做幾輪推論（每輪可以呼叫工具），可以不寫，預設 30。
 
-服務商的 `settings` 還認得三個可選的值，不寫就不送，交給模型用預設值：
+模型可以帶的參數，不寫就不送，交給模型用預設值：
 
-- `thinking`：`true` 開推理、`false` 關推理。注意 Opus 5 之後的模型不寫也會推理，要關得明確寫 `false`；
-  有些模型（例如 Opus 5.5）不給關，寫 `false` 會被 API 拒絕。
-  開著時推理摘要會寫進 log；推理塊會存進對話紀錄、下一次原樣送回，模型才讀得到自己之前怎麼想的。
-- `effort`：`low`、`medium`、`high`、`xhigh`、`max`，越高想得越多、花的 token 也越多。
-  不只影響推理，也影響工具呼叫的次數和回答的長度。
-- `promptCache`：設 `false` 關掉 prompt caching 的斷點標記（例如閘道的快取出問題時），不寫是開。
+- `thinking`（只有 `anthropic`）：`true` 開推理、`false` 關推理。注意 Opus 5 之後的模型不寫也會推理，
+  要關得明確寫 `false`；有些模型（例如 Opus 5.5）不給關，寫 `false` 會被 API 拒絕。
+- `effort`：推理力度，越高想得越多、花的 token 也越多。能填的值各家不同：
+  - `anthropic`：`low`、`medium`、`high`、`xhigh`、`max`
+  - `openai`：`none`、`minimal`、`low`、`medium`、`high`、`xhigh`
+  - `gemini`：`minimal`、`low`、`medium`、`high`（對應 thinkingLevel）
+- `promptCache`（只有 `anthropic`）：設 `false` 關掉 prompt caching 的斷點標記，不寫是開。
+  OpenAI 和 Gemini 的快取是服務商自動做的。
+
+推理摘要會寫進 log。推理會存進對話紀錄：同一個 provider 加同一個模型時原樣送回，
+模型才讀得到自己之前怎麼想的；換了模型就只送對話內容，別家的推理不送。設計見 `docs/schema.md`。
 
 `allowedUserIds` 可以寫成 `"1,2"`、`1` 或 `[1, 2]`。
 
@@ -117,6 +142,9 @@ brew untap tom/local
 
 - `/new` — 開新的一段對話，舊的留著
 - `/resume` — 列出最近 10 段，按按鈕切過去；也可以打 `/resume 2`
+- `/model` — 列出設定檔裡的模型，按按鈕換；也可以打 `/model 2`。換的是這個聊天室用的模型，
+  下一輪開始生效，`/new`、`/resume` 之後也沿用；只存在記憶體，重啟後回到預設
+- `/rename` — 幫目前的對話取名，不帶名稱就由目前的模型取
 - `/status` — 目前用哪個模型、在哪一段對話
 
 ## 模組
@@ -130,6 +158,8 @@ brew untap tom/local
 外部服務的 SDK，各自獨立，不知道 Judge 的存在：
 
 - `AnthropicKit` — Anthropic Messages API
+- `OpenAIKit` — OpenAI Responses API
+- `GeminiKit` — Gemini 原生 API（generateContent）
 - `TelegramKit` — Telegram Bot API
 
 Judge 本體：
@@ -141,7 +171,8 @@ Judge 本體：
   - `Tools/` — 模型可以呼叫的工具
 - `JudgeCLI` — 進入點，產生 `judge` 指令
 
-加一個新的模型服務商：寫一個獨立的 SDK，在 `Adapters/` 加轉接器和 `ProviderDefinition`，再登記到 `Registry`。
+加一種新的模型 API 格式：寫一個獨立的 SDK，在 `Adapters/` 加轉接器和 `ModelAPI` 定義，再登記到 `Registry`。
+只是多一個閘道或模型的話，改設定檔就好，不用改程式。
 
 加一個工具：在 `Tools/` 實作 `Tool` 協定，再加進 `DefaultTools`。工具不直接碰 `Channel`，
 要跟用戶互動一律透過 `ToolContext`。

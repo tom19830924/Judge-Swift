@@ -32,7 +32,7 @@ Foundry          只依賴 Foundation
   ↑
 HTTPKit          只依賴 Foundry
   ↑
-AnthropicKit / TelegramKit    外部服務的 SDK，各自獨立
+AnthropicKit / OpenAIKit / GeminiKit / TelegramKit    外部服務的 SDK，各自獨立
   ↑
 JudgeKit         Core / Adapters / Runtime / Tools / Commands
   ↑
@@ -43,7 +43,7 @@ JudgeCLI         進入點
 
 - `Foundry` 和 `HTTPKit` 不能出現任何 Judge 的概念（Message、Channel、Agent…）。
   它們要能整包搬去別的專案。
-- `AnthropicKit`、`TelegramKit` 是純 SDK，不能 import JudgeKit，不能實作 Judge 的協定。
+- `AnthropicKit`、`OpenAIKit`、`GeminiKit`、`TelegramKit` 是純 SDK，不能 import JudgeKit，不能實作 Judge 的協定。
   換掉 LLM 服務商時，SDK 不用改。
 - 翻譯的工作全部在 `JudgeKit/Adapters/`：把 SDK 的型別轉成 Core 的型別、把服務商的錯誤
   翻成通用的 `ModelError`。
@@ -51,11 +51,14 @@ JudgeCLI         進入點
   `ToolContext`，工具本身不用認識通訊軟體。
 - `JudgeCLI` 只有幾行，邏輯一律放 `JudgeKit`（library 才測得到）。
 
-加一個新的模型服務商：
+加一種新的模型 API 格式：
 
 1. 寫獨立的 SDK target（不認識 Judge）
-2. `JudgeKit/Adapters/` 加轉接器 + `ProviderDefinition`
-3. `Registry` 加一行
+2. `JudgeKit/Adapters/` 加轉接器 + `ModelAPI` 定義。組歷史照 `docs/schema.md` 的規則：
+   同一個 provider 加同一個模型的訊息用原文（`Message.rawBlocks`），其他用通用格式、別家的推理不送
+3. `Registry.apis` 加一行
+
+只是多一個閘道或模型的話，改設定檔就好。
 
 加一個工具：在 `JudgeKit/Tools/` 實作 `Tool` 協定，再加進 `DefaultTools`。
 

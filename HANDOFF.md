@@ -6,33 +6,30 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-07 收工，對應 4de7094（設定結構化、推理專屬資料拆表）。
+更新時間：2026-12-08，對應 997fc0d（多模型切換：Anthropic、OpenAI Responses、Gemini）。
 
-## 進行中：多模型 db 相容
+## 剛做完：多模型切換
 
-目標：對話紀錄的通用部分換閘道或模型之後照樣能用；服務商專屬的資料（推理簽章）
-看現在接的是哪個 provider、哪個模型，決定要不要補回上下文。設計見「推理內容」那段。
+同一段對話裡可以一輪換一個模型，跨閘道、跨 API 格式都接得上。設計和理由見
+`docs/schema.md`（設定檔、資料表、組請求的規則、參考了哪些專案），背景見
+`docs/model-switching.md`，三家 API 的實際格式見 `docs/api/`。
 
-### 現況
+- 5 個 commit：9d01c47（原文和來源）、c6d83c9（providers 陣列和 /model）、
+  ec40894（OpenAIKit、GeminiKit）、f1ef5ae（兩個轉接器）、997fc0d（Gemini 假簽章）。build、test、lint 都過。
+- 2026-12-08 用真的 mixroute 跑過兩次（暫時的小程式，用真的 `Agent`、資料庫和工具，只把 Telegram 換成假的）：
+  同一段對話 Claude → GPT → Gemini → Claude → Gemini → GPT → Claude，暗號、數字、檔案狀態都接得上；
+  Gemini 做到一半被 mixroute 的 500 打斷時，換回 Claude 也能判斷做到哪裡、接著做完。
+  第一次抓到一個 bug（Claude 用 ask 結束一輪後換 Gemini 會缺簽章被拒），997fc0d 修好，第二次驗證通過。
+  資料庫裡每則 assistant 訊息都有 provider、模型和原文，簽章和加密推理都在原文裡。
+- **還沒驗到**：Telegram 介面和讀 `config.json` 這兩段（驗證程式沒有經過它們）。
+- `judge-dev` 的 `config.json` 要改成新格式才起得來（舊格式啟動時會講怎麼改）；
+  `judge.db` 用戶已經刪掉，新版會建新的。
 
-- 已提交 4de7094，build、test（432 個）、lint 都過：
-  1. **設定改成結構**：`Settings` 變成 `[String: JSONValue]`，各服務商解成自己的結構；
-     `thinking` 是 `true` / `false`、新增 `effort`；拿掉 `budget_tokens`（Opus 5 會 400）；
-     config.json 有清單外的 key 就報錯。
-  2. **推理專屬資料拆表**：`Reasoning` 只剩 `id` + `text`，簽章改放 `BlockExtra`，存在新的
-     `block_extras` 表；標記用 config 的 provider id。
-- 還沒在實機上跑過，只有單元測試。
-- `judge-dev` 的 `judge.db` 全是舊格式（`{"text":{"_0":…}}`，3ca8005 之後讀不回來）。
-  用戶已決定重建，不做遷移：停掉正在跑的程序、刪掉 `judge.db*`、用新版重啟。
-- `judge-dev/config.json` 已經是新格式（`"thinking": true`、`"effort": "high"`），用新程式解析過。
+### 下一步
 
-### 下一步（依序，每一步動手前都先 ask）
-
-1. 重建 db 後實機跑一輪：`block_extras` 有寫入、推理有送回（log 有推理摘要）。
-2. 實際切換一次模型（同 provider 換 model），確認推理不送、對話接得上。
-3. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
+1. 用戶改 `judge-dev/config.json`，Telegram 實機跑一輪多模型切換。
+2. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
    要給用戶看得懂的訊息；mixroute 模型名稱打錯回 503（`code: model_not_found`），會被重試 3 次。
-4. `redacted_thinking`、OpenAI /responses 轉接器（見「推理內容」）。
 
 ### mixroute 跟官方規格的差異
 
@@ -45,30 +42,35 @@
 - 打錯的欄位、參數會被默默忽略（官方回 400），所以不能拿 mixroute 驗證拼字。
 - 速率限制標頭是 Azure 格式，沒有 `anthropic-ratelimit-*`。
 - /responses 多了 `content_filters`；回應被截斷時 `usage.output_tokens` 是 0。
+- 公司的 key 屬於 vip8 分組，只開了 Anthropic、OpenAI、Google 三家（Grok 等要另外申請）。
+- Gemini 原生要走 `/v1/models/{model}:generateContent`；`/v1beta` 會回
+  `failed to decode credentials file`。Gemini 偶爾回 429 或 500，每步要 5～20 秒。
 - **沒驗證到**：mixroute /messages 的上下文超長錯誤長怎樣，所以 `isContextTooLong`
   在 mixroute 上能不能抓到還不確定；prompt caching 在 mixroute 上有沒有真的命中。
 
 ## 現在到哪了
 
-Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 工具迴圈 → 回覆，
-對話存 SQLite，重啟接得回來。測試 432 個全綠，lint 乾淨。
+Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Responses、Gemini）→ 工具迴圈 → 回覆，
+對話存 SQLite，重啟接得回來。測試全綠，lint 乾淨。
 
-- **模組**：`Foundry` / `HTTPKit` / `SQLiteKit`（通用）、`AnthropicKit` / `TelegramKit`（SDK）、
+- **模組**：`Foundry` / `HTTPKit` / `SQLiteKit`（通用）、`AnthropicKit` / `OpenAIKit` / `GeminiKit` / `TelegramKit`（SDK）、
   `JudgeKit`（Core / Adapters / Runtime / Tools / Commands）、`JudgeCLI`。
 - **Agent 的分工**：`Agent` 只決定訊息要排隊、併批還是中止；一輪推論是 `TurnRunner`、
   指令是 `Commands/` 裡各自的 `ChatCommand`、對話狀態和存取是 `Conversations`、
   分批是 `Inbox`、每個聊天室依序處理是 `ChatQueue`。`TurnRunner` 透過 `TurnHost`
   協定跟 Agent 要插話和「可被新訊息中止的模型請求」，不認識佇列。
 - **設定**：`.judge/agents/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`。
+  `config.json` 的 `providers` 列出閘道和模型，每個模型明寫 `api`；key 照 provider id 找 `<ID>_API_KEY`。
+- **換模型**：`/model` 換的是聊天室目前的模型（`ModelSelection`），只存在記憶體、重啟回到預設，
+  一輪開始時才讀。每則 assistant 訊息記 provider、模型和原文（`messages.raw`）。
 - **對話**：每個聊天室一段進行中的對話，同一聊天室排隊處理，步數上限（預設 30）到了停下來
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
-- **指令**：`/new`、`/resume`、`/rename`、`/status`，啟動時註冊成 Telegram 的指令選單。
+- **指令**：`/new`、`/resume`、`/rename`、`/model`、`/status`，啟動時註冊成 Telegram 的指令選單。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
-- **推理**：provider 的 `settings.thinking`（`true` / `false`）和 `settings.effort`（`low`～`max`），
-  不寫就不送、交給模型預設。推理的通用部分存進對話紀錄、簽章存進 `block_extras`，
-  同閘道、同模型時原樣送回，log 記前 80 字。
-- **設定解析**：`settings` 保留 JSON 型別，各服務商解成自己的結構（`AnthropicSettings`、
-  `TelegramSettings`）。型別不對或有清單外的 key 都在啟動時報錯。
+- **推理**：模型的 `thinking`（只有 anthropic）和 `effort`，不寫就不送、交給模型預設。
+  推理的摘要存進通用內容，簽章、加密推理在原文裡，同 provider、同模型時原樣送回，log 記前 80 字。
+- **設定解析**：模型參數保留 JSON 型別，各 API 解成自己的結構（`AnthropicOptions`、`OpenAIOptions`、
+  `GeminiOptions`）。型別不對或有清單外的 key 都在啟動時報錯。
 - **狀態訊息**：推論期間顯示步驟和經過秒數，掛一顆 [⏹ 停止]，收工時改成完成／上限／出錯。
 - **停止與插話**：停止按鈕中止整輪（推論 + 執行中的指令 + 同一步剩下的工具 + 排隊的訊息）；
   打字一律是插話，會併進下一次請求的上下文。Ctrl+C / SIGTERM 會先殺乾淨再退出。
@@ -86,7 +88,8 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 - 上限推斷：設定檔的 `contextWindow` → 模型名稱對照表 → 預設 200k。
   Anthropic 的 `GET /v1/models/{id}` 有 `max_input_tokens`，但閘道不一定實作，退路要留。
-- 用量警告：超過 80% 提醒開新的一段，一段只提醒一次（`SessionInfo.lastInputTokens` 是現成的）。
+- 用量警告：超過 80% 提醒開新的一段，一段只提醒一次。`last_input_tokens` 已經拿掉（換模型後各家算法不同），
+  要做的話以「這次請求回報的用量」為準，不要存進 sessions。
 - 爆掉時講清楚：辨識 context too long，從訊息反推實際上限，告訴用戶怎麼改設定。
 - `/resume` 擋下裝不下的舊對話。
 
@@ -94,24 +97,14 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 ### 推理內容（thinking / reasoning）
 
-設定和送回都做好了（見 README），用 mixroute 的 claude-opus-5 實測過。
-
-資料分兩層：`messages.content` 只放通用格式（推理塊只有我們自己給的 `id` 和摘要 `text`），
-簽章這類服務商專屬的資料放 `block_extras` 表，用推理塊的 id 對應，標上 config 的 provider id
-和設定裡的模型名稱。組請求時**閘道和模型都一樣**才把專屬資料送回去，否則只送通用部分。
-判斷通用或專屬的原則：另一家的轉接器看不看得懂、用不用得上；而且專屬資料全拿掉之後，
-通用資料必須還是一段能送出去的對話。
-
-只做各家的專用端點（/messages、/responses），不做 /chat/completions：通用端點送不回推理，
-各閘道的擴充也不一致；換成官方訂閱時格式完全一樣，只換網址和 key。
+設定、送回、跨模型切換都做好了（見 README 和 `docs/schema.md`）。
 
 還沒做的：
 
-- `redacted_thinking` 還沒處理（解析時直接略過）。要做的話：通用那邊放文字是空的推理塊，
-  加密的 `data` 放專屬資料。
-- OpenAI /responses 的轉接器。實測過的形狀：推理是 `reasoning` item（`rs_` id + `encrypted_content`
-  + `summary`），`function_call` 的 `fc_` id 不帶也能送回，`resp_` id 在 `store:false` 下沒用處。
 - 推理文字只寫進 log，不顯示在 Telegram。要改成顯示的話先想清楚版面。
+- `openai-compatible`（/chat/completions）名稱保留、沒實作：通用端點送不回推理，
+  各閘道的擴充也不一致。真的要接只有這種端點的服務時再做。
+- Gemini 路徑版本寫死 `/v1`（為了 mixroute）。接 Google 官方時可能要讓版本可以設定。
 
 ### system prompt 與身分
 
@@ -141,8 +134,8 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
 
 ### 模型與設定管理
 
-- `/model`：列出可用模型、換模型並寫回 config.json。要先給 `ModelClient` 加可選的
-  `listModels`（協定層改動），`AnthropicKit` 補 `GET /v1/models`（含分頁）。
+- `/model` 目前只列設定檔裡的模型，換了不寫回 config.json（用戶決定的）。
+  要從服務商撈模型清單的話，要先給 `ModelClient` 加可選的 `listModels`。
 - 自動命名：目前標題是第一則訊息的前 40 字，`/resume` 清單會是一排雷同的句子。
   `SessionTitle.request(for:)` 可以直接用。用戶傾向「自動取一次，不滿意再 `/rename`」。
 - 互動式 setup：`judge setup <名稱>`，現在只能手寫 config.json 和 .env。
@@ -192,7 +185,23 @@ Swift 版可以實際跑：Telegram 收訊息 → Anthropic 風格的模型 → 
   - 工具迴圈中拿掉推理塊、或關掉推理時帶著舊推理塊，都回 200。所以送回是為了讓模型
     讀到自己之前的推理（`input_tokens` 看得出有被讀進去），不是為了避免 400。
   - 改推理摘要文字不會被擋；改 `signature` 回 400。簽章一定要原樣保存。
-  - 換服務商時別家的推理一定要濾掉（簽章只有原廠認得），所以專屬資料要標 provider id 和模型（`BlockExtra`）。
+  - 換服務商時別家的推理一定要濾掉（簽章只有原廠認得），所以每則 assistant 訊息都標 provider id 和模型。
+
+### 多模型
+
+- **原文和通用內容要一一對應**：`raw[i]` 對應 `content[i]`。轉接器收回覆時，略過某個區塊就要連
+  原文一起略過；讀回來合併連續同角色的訊息時，原文跟著接（`Message.merge`），
+  來源不同就整則退回通用格式。長度對不上時 `rawBlocks` 不給原文，寧可用通用格式。
+- **別家的推理不要轉成文字送出**：新模型會以為那是自己說過的話。直接丟掉（pi、OpenCode 的做法）。
+- **`JSONValue` 自己也吃 `nil` 字面值**：在 `[JSONValue?]` 的地方寫 `cond ? nil : x`，
+  `nil` 會變成 `JSONValue.null` 而不是「沒有原文」，要寫 `JSONValue?.none`。
+- **OpenAI**：`store: false`，每次送完整歷史；原文送回時拿掉項目 `id`。
+  工具參數是 JSON **字串**；沒有停止原因欄位，有 `function_call` 就是要用工具。
+- **Gemini**：`thoughtSignature` 附在 part 上、不是獨立區塊，掛著簽章的空文字也要留；
+  呼叫工具時 `finishReason` 也是 `STOP`；工具結果要帶工具名稱。**每個**沒簽章的工具呼叫都補
+  `skip_thought_signature_validator`，不能只補「這一輪」的：用戶的話跟 ask 的工具結果併成一則時，
+  Gemini 會把上一輪也算進工具迴圈（實測過，會回 400）。
+- **模型名稱用設定檔的值**，不用回覆裡回傳的：比對原文能不能用時拿的是設定檔的值。
 
 ### Telegram
 
