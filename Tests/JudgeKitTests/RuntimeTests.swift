@@ -132,6 +132,7 @@ struct RuntimeTests {
         try await withAgent(name: "alpha") { cwd in
             try FileManager.default.createDirectory(
                 atPath: cwd + "/.judge/beta", withIntermediateDirectories: true)
+            try "{}".write(toFile: cwd + "/.judge/beta/config.json", atomically: true, encoding: .utf8)
             var offered: [String] = []
             let name = try Runtime.defaultAgent(cwd: cwd) { _, options in
                 offered = options

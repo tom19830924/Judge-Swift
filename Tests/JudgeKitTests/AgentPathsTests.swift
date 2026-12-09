@@ -61,12 +61,16 @@ struct AgentPathsTests {
         }
     }
 
-    @Test("列出 .judge 底下的代理人，檔案和 . 開頭的資料夾不算")
+    @Test("列出 .judge 底下有 config.json 的資料夾，檔案、. 開頭和空的資料夾都不算")
     func listsAgents() throws {
         try withTempDir { dir in
-            for name in ["alpha", "beta", ".shared"] {
+            for name in ["alpha", "beta", ".shared", "empty"] {
                 try FileManager.default.createDirectory(
                     atPath: dir + "/" + name, withIntermediateDirectories: true)
+                // 沒有 config.json 的資料夾（empty）不算代理人
+                if name != "empty" {
+                    try "{}".write(toFile: dir + "/\(name)/config.json", atomically: true, encoding: .utf8)
+                }
             }
             try "x".write(toFile: dir + "/note.txt", atomically: true, encoding: .utf8)
             #expect(AgentPaths.listAgents(home: dir) == ["alpha", "beta"])

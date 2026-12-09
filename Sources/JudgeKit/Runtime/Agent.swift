@@ -18,6 +18,10 @@ public actor Agent: TurnHost {
     let runner: TurnRunner
     let typing: TypingIndicator
     let logger: Logger
+    /// 讀寫 config.json（`/models` 換模型用）。測試多半是 nil
+    let settings: AgentSettings?
+    /// 指令開的選單的狀態
+    let menus = MenuStates()
     /// 沒有新動作時，隔多久更新一次狀態訊息的經過時間。測試會調短。
     let statusTick: Duration
 
@@ -59,6 +63,7 @@ public actor Agent: TurnHost {
         typingInterval: Duration = .seconds(4),
         statusTick: Duration = Agent.statusTick,
         logger: Logger = .standard,
+        settings: AgentSettings? = nil,
         systemPrompt: @escaping @Sendable () -> String,
     ) {
         let conversations = Conversations(store: store)
@@ -72,6 +77,7 @@ public actor Agent: TurnHost {
             systemPrompt: systemPrompt, maxSteps: maxSteps, typing: typing, logger: logger)
         self.statusTick = statusTick
         self.logger = logger
+        self.settings = settings
     }
 
     /// 只有一個模型的代理人（測試用得最多）
@@ -107,6 +113,12 @@ public actor Agent: TurnHost {
                     await self?.stopNow(chatID: chatID)
                     await self?.finishUrgent(id: id)
                 }, id: id)
+            return
+        }
+        // 選單按鈕：交給開這份選單的指令。跟指令一樣排進佇列，不會在模型跑到一半時改掉設定
+        if let press = incoming.menu {
+            inbox.close(chatID: chatID)
+            enqueue(chatID: chatID, id: id) { await $0.runMenu(press, chatID: chatID) }
             return
         }
         if let command = incoming.command {
@@ -216,11 +228,17 @@ public actor Agent: TurnHost {
     }
 
     func runCommand(_ command: CommandInvocation, chatID: String) async {
-        await CommandRouter.standard.run(
-            command,
-            context: CommandContext(
-                chatID: chatID, conversations: conversations, channel: channel, models: models,
-                typing: typing))
+        await CommandRouter.standard.run(command, context: commandContext(chatID: chatID))
+    }
+
+    func runMenu(_ press: MenuPress, chatID: String) async {
+        await CommandRouter.standard.press(press, context: commandContext(chatID: chatID))
+    }
+
+    func commandContext(chatID: String) -> CommandContext {
+        CommandContext(
+            chatID: chatID, conversations: conversations, channel: channel, models: models,
+            typing: typing, menus: menus, settings: settings)
     }
 
     // MARK: - 中止

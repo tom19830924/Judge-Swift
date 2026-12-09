@@ -61,13 +61,17 @@ JUDGE_LIVE=1 swift test --filter LiveSwitchRecordTest              # 錄 model-s
 ### 下一步（依序，動手前都先 ask）
 
 1. **把「一個服務商一個模型」做完**，用戶要分三批、每批都實機測過：
-   - 第 1 批（做完，用戶在測）：設定檔新格式、現在用哪家的規則、`/model` 改名 `/providers`、`/init` 改單選
-   - 第 2 批：`/models`，列出現在這家的模型（即時問 `/v1/models`），單選後用按鈕問推理設定
-     （anthropic 問 thinking 開關和 effort；openai、gemini 只問 effort；每題都有「預設」＝不寫），
-     存進 config.json、馬上生效。單選清單用 TelegramKit 的 `TelegramPicker`
+   - 第 1 批（做完、已提交）：設定檔新格式、現在用哪家的規則、`/model` 改名 `/providers`、`/init` 改單選
+   - 第 2 批（做完，用戶在測）：`/models`，列出現在這家的模型（即時問 `/v1/models`），單選後用按鈕問推理設定
+        （anthropic 問 thinking 開關和 effort；openai、gemini 只問 effort；每題都有「預設」＝不寫），
+     存進 config.json、換掉 `ModelSelection` 裡那家的用戶端（`replace`），下一輪生效。
+     同時做了「同一個聊天室同時只有一則能選」的通則，設定模式改走 `TelegramChannel`（見「刻意這樣設計的」）
+     正常模式的選單是 `Channel.sendMenu`：按鈕 data 以「指令名:」開頭，按下去以 `IncomingMessage.menu`
+     交回給開選單的指令（`ChatCommand.press`），不經過模型；選單狀態存在 `MenuStates`
    - 第 3 批：`/providers` 最下面加「➕ 新增服務商」（走 `/init` 那套流程），`/init` 選完模型也問推理設定
-   - 換模型要馬上生效：`ModelSelection` 的清單現在啟動後就固定，要改成可以換掉某家的用戶端
    - 之後 `LiveCrossTest` 要改寫：它用 `/providers 1`～`5` 在 judge-dev 的五個模型之間切換，新格式下不成立
+   - 待討論：有些模型不能關推理（例如 Opus 5.5），`/models` 選了「關」會在對話時才回 400，
+     要把這種錯誤翻成白話（「這個模型不能關推理，請用 /models 改成開或預設」）
 2. Telegram 實機跑一輪（`/providers`、`/resume` 跟著換服務商、重啟接回）。也還沒測過「出錯後換模型、說繼續」。
 3. 從下面「路線圖」挑下一件做。Claude 建議先做「可靠性」裡的小改進，最推薦「合併的用戶訊息之間加分隔」；
    用戶還沒決定。
@@ -132,9 +136,10 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
   一輪出錯（HTTP 層重試都失敗）就結束，做完的步驟留著，再寫一則系統備註讓下一輪的模型知道。
 - **一輪的分工**：`TurnRunner.run` 只管一輪的開始、結束和出錯；`runSteps` 的每一步都是
   「寫入新來的用戶訊息 → 送出 → 收到回覆、寫入 → 跑工具、寫入結果」，第一則訊息和中途插話走同一條路。
-- **指令**：`/new`、`/resume`、`/rename`、`/providers`、`/status`，啟動時註冊成 Telegram 的指令選單。
+- **指令**：`/new`、`/resume`、`/rename`、`/providers`、`/models`、`/status`，啟動時註冊成 Telegram 的指令選單。
   設定模式（還沒有模型）只有 `/init`。
-- **命令列**：`judge run [代理人]` 啟動（只有一個代理人時可以省略名稱，好幾個就要指定；一個都沒有時在終端機問 bot token、名稱和主人的 Telegram 帳號編號，建立 `.judge/<名稱>/` 後機器人上線；還沒設定模型的代理人進入設定模式，在 Telegram 打 `/init` 設定服務商網址、key、選一個模型，完成後直接切換成正常模式、不用重啟。初始化流程都在 `AgentSetup`（含 AgentSetup+Telegram.swift），單選清單是 TelegramKit 的 `TelegramPicker`；複選的 `TelegramChecklist` 目前沒用到，用戶要留著）、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
+- **命令列**：`judge run [代理人]` 啟動（只有一個代理人時可以省略名稱，好幾個就要指定；一個都沒有時在終端機問 bot token、名稱和主人的 Telegram 帳號編號，建立 `.judge/<名稱>/` 後機器人上線；還沒設定模型的代理人進入設定模式，在 Telegram 打 `/init` 設定服務商網址、key、選一個模型，完成後直接切換成正常模式、不用重啟。初始化流程都在 `AgentSetup`（含 AgentSetup+Telegram.swift），單選清單是 `MenuPicker`；複選的 `MenuChecklist` 目前沒用到，用戶要留著。兩個都在 JudgeKit/Adapters，
+  產生通用的 `MenuButton`，設定模式自己轉成 Telegram 的按鈕。TelegramKit 只放最單純的 API 呼叫，是用戶定的原則）、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
   一律要寫動作，舊的 `judge <代理人>` 不再接受。Xcode 的 Arguments Passed On Launch 一列一個參數。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
 - **推理**：模型的 `thinking`（只有 anthropic）和 `effort`，不寫就不送、交給模型預設。
@@ -348,6 +353,14 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 
 ### 刻意這樣設計的
 
+- **同一個聊天室同時只有一則能選**（用戶定的通則：不讓用戶按到之前的東西）。只在 `TelegramChannel`
+  一個地方做（`LatestPrompt` 和 `settlePendingPrompt`），其他地方不要自己收按鈕：記住目前能選的那一則
+  （ask 這類問題，或 `/models`、`/init` 這類選單），用戶打字、下別的指令，或是又送出新的選項時，
+  之前那則收掉按鈕、接上「已處理」；真的按下選項才接「✅ 選的內容」。說明文字只有這兩種，是用戶定的。
+  已經收掉的選單，指令再改寫也不會把按鈕加回去。
+- **設定模式也走 `TelegramChannel`**：`/init` 用 `sendMenu` 和 `channel.start`，白名單和收按鈕都交給它。
+  交接給正常模式時不另外跟 Telegram 確認訊息處理完了：最後那次按鈕被正常模式再收到時，
+  它不是目前的選單，只會接上「已處理」，不會交給指令或模型。
 - **沒有 `/stop` 指令**。打字一律是插話，由模型理解後決定要不要停；強制中斷是狀態訊息上的
   按鈕，不經過模型——模型已經在亂搞的時候，正是好好跟它講最不可靠的時候。
 - **工具執行期間插話不殺工具**，等它跑完再併。光看訊息分不出是補充還是喊停，

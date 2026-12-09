@@ -1,164 +1,140 @@
 import Foundation
 import HTTPKit
-import TelegramKit
+import TestSupport
 import Testing
 
 @testable import JudgeKit
 
 @Suite("在 Telegram 用 /init 設定模型")
 struct AgentSetupInitTests {
-    /// 假的 Telegram：記下送出、改寫、刪除的訊息，送出的訊息編號從 100 往上
-    actor Messenger: SetupMessenger {
-        struct Sent: Equatable {
-            var id: Int64
-            var text: String
-            var markup: InlineKeyboardMarkup?
-        }
-
-        var sent: [Sent] = []
-        var edits: [(id: Int64, text: String, markup: InlineKeyboardMarkup)] = []
-        var deleted: [Int64] = []
-        var answered: [String] = []
-
-        func send(chatID: String, text: String, markup: InlineKeyboardMarkup?) async throws -> Int64 {
-            let id = Int64(100 + sent.count)
-            sent.append(Sent(id: id, text: text, markup: markup))
-            return id
-        }
-
-        func edit(chatID: String, messageID: Int64, text: String, markup: InlineKeyboardMarkup) async throws {
-            edits.append((messageID, text, markup))
-        }
-
-        func delete(chatID: String, messageID: Int64) async throws { deleted.append(messageID) }
-        func answer(callbackID: String) async throws { answered.append(callbackID) }
-        var lastText: String { sent.last?.text ?? "" }
-    }
-
-    static let owner = TelegramUser(id: 42)
-    static let chat = TelegramChat(id: 42, type: "private")
-
-    /// 主人打了一句話，id 是那則訊息的編號
-    func typed(_ text: String, id: Int64 = 1, from user: TelegramUser = owner) -> TelegramUpdate {
-        let entities =
-            text.hasPrefix("/")
-            ? [TelegramMessageEntity(type: "bot_command", offset: 0, length: text.utf16.count)] : nil
-        let message = TelegramMessage(
-            messageID: id, text: text, from: user, chat: Self.chat, entities: entities)
-        return TelegramUpdate(updateID: id, message: message)
-    }
-
-    /// 主人按了某則訊息上的按鈕
-    func pressed(_ data: String, on messageID: Int64) -> TelegramUpdate {
-        let message = TelegramMessage(messageID: messageID, chat: Self.chat)
-        let query = TelegramCallbackQuery(id: "cb", from: Self.owner, message: message, data: data)
-        return TelegramUpdate(updateID: 0, callbackQuery: query)
-    }
-
     func flow(models: [String] = ["gpt-6", "claude-opus-5", "gemini-4"]) -> InitFlow {
         InitFlow { _, _ in models }
     }
 
-    func run(_ flow: inout InitFlow, _ updates: [TelegramUpdate], _ messenger: Messenger) async -> InitResult?
+    /// 主人打了一句話（白名單由 TelegramChannel 過濾，這裡不用管）。斜線開頭的當成指令
+    func typed(_ text: String, id: String = "1") -> IncomingMessage {
+        let command =
+            text.hasPrefix("/") ? CommandInvocation(name: String(text.dropFirst()), argument: "") : nil
+        return IncomingMessage(chatID: "42", userID: "42", text: text, command: command, messageID: id)
+    }
+
+    /// 主人按了某份選單上的按鈕
+    func pressed(_ data: String, on menu: String = "menu-0") -> IncomingMessage {
+        IncomingMessage(chatID: "42", userID: "42", text: "", menu: MenuPress(messageID: menu, data: data))
+    }
+
+    func run(
+        _ flow: inout InitFlow, _ messages: [IncomingMessage], _ channel: FakeChannel
+    ) async
+        -> InitResult?
     {
         var result: InitResult?
-        for update in updates {
-            result = await flow.handle(update, owners: ["42"], messenger: messenger) ?? result
+        for message in messages {
+            result = await flow.handle(message, channel: channel) ?? result
         }
         return result
     }
 
-    @Test("網址 → key（刪掉那則）→ 從清單選一個模型，看名稱判斷 API")
+    @Test("網址 → key（刪掉那則）→ 從選單選一個模型，看名稱判斷 API")
     func happyPath() async throws {
         var flow = flow()
-        let messenger = Messenger()
+        let channel = FakeChannel()
         _ = await run(
-            &flow, [typed("/init"), typed("https://api.mixroute.ai/v1/"), typed("sk-1", id: 7)], messenger)
-        #expect(await messenger.deleted == [7])
+            &flow, [typed("/init"), typed("https://api.mixroute.ai/v1/"), typed("sk-1", id: "7")], channel)
+        #expect(await channel.deleted == ["7"])
         // 清單照名稱排序：claude、gemini、gpt
-        let list = try #require(await messenger.sent.last)
-        #expect(list.markup?.rows.map { $0.map(\.text) } == [["claude-opus-5"], ["gemini-4"], ["gpt-6"]])
+        let menu = try #require(await channel.menus.first?.last)
+        #expect(menu.rows.map { $0.map(\.label) } == [["claude-opus-5"], ["gemini-4"], ["gpt-6"]])
 
-        let done = try #require(await run(&flow, [pressed("#init:m:c2", on: list.id)], messenger))
+        let done = try #require(await run(&flow, [pressed("init:c2")], channel))
         #expect(done.provider.id == "mixroute")
         #expect(done.provider.baseURL == "https://api.mixroute.ai")
         #expect(done.provider.model == Config.ModelEntry(model: "gpt-6", api: "openai"))
         #expect(done.keyName == "MIXROUTE_API_KEY")
         #expect(done.key == "sk-1")
+        #expect(done.chatID == "42")
         #expect(done.summary.contains("模型：gpt-6"))
-        // 選定後把清單那則改成結果、收掉按鈕
-        let edits = await messenger.edits
-        #expect(edits.map(\.id) == [list.id])
-        #expect(edits.last?.text == "已選擇：gpt-6")
-        #expect(edits.last?.markup == .empty)
+        // 選定後同一則選單改成結果、收掉按鈕
+        let last = try #require(await channel.menus.first?.last)
+        #expect(last.text == "已選擇：gpt-6")
+        #expect(last.rows.isEmpty)
         #expect(flow.step == .idle)
     }
 
-    @Test("模型多就分頁，換頁時原地改寫同一則；舊訊息上的按鈕不理")
+    @Test("模型多就分頁，換頁時改寫同一則；別份選單的按鈕不理")
     func pages() async throws {
         var flow = flow(models: (1...10).map { "gpt-\($0)" })
-        let messenger = Messenger()
-        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], messenger)
-        let list = try #require(await messenger.sent.last)
-        #expect(list.text.contains("第 1/2 頁"))
-        _ = await run(&flow, [pressed("#init:m:p1", on: list.id)], messenger)
-        let edit = try #require(await messenger.edits.last)
-        #expect(edit.id == list.id)
-        #expect(edit.text.contains("第 2/2 頁"))
-        _ = await run(&flow, [pressed("#init:m:c0", on: 1)], messenger)
-        #expect(await messenger.edits.count == 1)
+        let channel = FakeChannel()
+        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], channel)
+        #expect(await channel.menus[0].last?.text.contains("第 1/2 頁") == true)
+        _ = await run(&flow, [pressed("init:p1")], channel)
+        #expect(await channel.menus[0].last?.text.contains("第 2/2 頁") == true)
+        _ = await run(&flow, [pressed("init:c0", on: "menu-9")], channel)
+        #expect(await channel.menus[0].count == 2, "送出一次、換頁改寫一次；別份選單的按鈕不會再改寫")
     }
 
-    @Test("沒打 /init 時說明怎麼開始；不是主人的訊息不理")
-    func idleAndStrangers() async {
+    @Test("名稱看不出 API 的模型，同一則選單接著問要用哪種 API")
+    func asksUnknownAPI() async throws {
+        var flow = flow(models: ["mystery"])
+        let channel = FakeChannel()
+        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], channel)
+        #expect(await run(&flow, [pressed("init:c0")], channel) == nil)
+        let question = try #require(await channel.menus.first?.last)
+        #expect(question.text.contains("「mystery」從名稱看不出"))
+        #expect(
+            question.rows.map { $0.map(\.data) } == [
+                ["init:api:anthropic"], ["init:api:openai"], ["init:api:gemini"],
+            ])
+        let result = await run(&flow, [pressed("init:api:gemini")], channel)
+        #expect(result?.provider.model == Config.ModelEntry(model: "mystery", api: "gemini"))
+        #expect(await channel.menus.count == 1, "選 API 也是改寫同一則")
+    }
+
+    @Test("沒打 /init 時說明怎麼開始")
+    func idle() async {
         var flow = flow()
-        let messenger = Messenger()
-        _ = await run(&flow, [typed("你好")], messenger)
-        #expect(await messenger.lastText == AgentSetup.notReadyReply)
-        _ = await run(&flow, [typed("/init", from: TelegramUser(id: 9))], messenger)
-        #expect(await messenger.sent.count == 1)
+        let channel = FakeChannel()
+        _ = await run(&flow, [typed("你好")], channel)
+        #expect(await channel.sentTexts == [AgentSetup.notReadyReply])
         #expect(flow.step == .idle)
     }
 
     @Test("網址不對就再問；key 被拒（401）就重問 key；其他錯誤重問網址")
     func retries() async {
-        let messenger = Messenger()
+        let channel = FakeChannel()
         var flow = InitFlow { _, key in
             if key == "bad" { throw HTTPError.status(code: 401, body: "{}") }
             if key == "down" { throw HTTPError.status(code: 404, body: "") }
             return ["gpt-6"]
         }
-        _ = await run(&flow, [typed("/init"), typed("api.mixroute.ai")], messenger)
-        #expect(await messenger.lastText.contains("http:// 或 https://"))
-        _ = await run(&flow, [typed("https://x.ai"), typed("bad", id: 3)], messenger)
-        #expect(await messenger.lastText.contains("這個 key 不能用（HTTP 401）"))
+        _ = await run(&flow, [typed("/init"), typed("api.mixroute.ai")], channel)
+        #expect(await channel.sentTexts.last?.contains("http:// 或 https://") == true)
+        _ = await run(&flow, [typed("https://x.ai"), typed("bad", id: "3")], channel)
+        #expect(await channel.sentTexts.last?.contains("這個 key 不能用（HTTP 401）") == true)
         #expect(flow.step == .askingKey(url: "https://x.ai"))
-        _ = await run(&flow, [typed("down", id: 4)], messenger)
-        #expect(await messenger.lastText.contains("取得模型清單失敗（HTTP 404）"))
+        _ = await run(&flow, [typed("down", id: "4")], channel)
+        #expect(await channel.sentTexts.last?.contains("取得模型清單失敗（HTTP 404）") == true)
         #expect(flow.step == .askingURL)
-        #expect(await messenger.deleted == [3, 4])
+        #expect(await channel.deleted == ["3", "4"])
     }
 
-    @Test("名稱看不出 API 的模型，選定後再問要用哪種 API")
-    func asksUnknownAPI() async throws {
-        var flow = flow(models: ["mystery"])
-        let messenger = Messenger()
-        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], messenger)
-        let list = try #require(await messenger.sent.last)
-        #expect(await run(&flow, [pressed("#init:m:c0", on: list.id)], messenger) == nil)
-        let question = try #require(await messenger.sent.last)
-        #expect(question.text.contains("「mystery」從名稱看不出"))
-        let result = await run(&flow, [pressed("#init:api:gemini", on: question.id)], messenger)
-        #expect(result?.provider.model == Config.ModelEntry(model: "mystery", api: "gemini"))
-    }
-
-    @Test("過程中隨時可以打 /init 重來")
-    func restarts() async {
+    @Test("選單開著時打字：流程回到還沒開始，舊選單的按鈕不理（按鈕由 TelegramChannel 收掉）")
+    func typingCancelsMenu() async {
         var flow = flow()
-        let messenger = Messenger()
-        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("/init")], messenger)
+        let channel = FakeChannel()
+        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k"), typed("算了")], channel)
+        #expect(flow.step == .idle)
+        #expect(await channel.sentTexts.last?.contains("已取消設定") == true)
+        #expect(await run(&flow, [pressed("init:c0")], channel) == nil)
+    }
+
+    @Test("選單開著時重打 /init：從頭開始")
+    func restartWhileMenuOpen() async {
+        var flow = flow()
+        let channel = FakeChannel()
+        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k"), typed("/init")], channel)
         #expect(flow.step == .askingURL)
-        #expect(await messenger.lastText == InitFlow.askURL)
+        #expect(await channel.sentTexts.last == InitFlow.askURL)
     }
 
     @Test("寫檔：config.json 換上 provider，.env 保留 token、加上 key")
@@ -174,8 +150,8 @@ struct AgentSetupInitTests {
         let provider = Config.Provider(
             id: "mixroute", baseURL: "https://x.ai", model: Config.ModelEntry(model: "gpt-6", api: "openai"))
         try AgentSetup.save(
-            InitResult(provider: provider, keyName: "MIXROUTE_API_KEY", key: "new"), paths: paths,
-            config: config)
+            InitResult(provider: provider, keyName: "MIXROUTE_API_KEY", key: "new", chatID: "42"),
+            paths: paths, config: config)
 
         #expect(
             try String(contentsOfFile: paths.env, encoding: .utf8)
@@ -186,6 +162,16 @@ struct AgentSetupInitTests {
         #expect(!AgentSetup.needsSetup(paths))
     }
 
+    @Test("設定完成就停止收訊息，交出結果")
+    func waitsForSetup() async throws {
+        let channel = FakeChannel(incoming: [
+            typed("/init"), typed("https://x.ai"), typed("k"), pressed("init:c0"),
+        ])
+        let session = InitSession(flow: flow(models: ["gpt-6"]))
+        let result = try await AgentSetup.waitForSetup(channel: channel, session: session)
+        #expect(result.provider.model.model == "gpt-6")
+    }
+
     @Test("網址整理、provider 名稱、從名稱猜 API")
     func helpers() {
         #expect(InitFlow.normalizedURL(" https://api.mixroute.ai/v1/ ") == "https://api.mixroute.ai")
@@ -193,10 +179,10 @@ struct AgentSetupInitTests {
         #expect(InitFlow.providerID(from: "https://api.mixroute.ai") == "mixroute")
         #expect(InitFlow.providerID(from: "https://linkai.llc") == "linkai")
         #expect(InitFlow.providerID(from: "http://127.0.0.1:8080") == "provider")
-        #expect(InitFlow.guessAPI("claude-opus-5") == "anthropic")
-        #expect(InitFlow.guessAPI("GPT-6.1") == "openai")
-        #expect(InitFlow.guessAPI("o4-mini") == "openai")
-        #expect(InitFlow.guessAPI("gemini-4-argon") == "gemini")
-        #expect(InitFlow.guessAPI("deepseek-v4") == nil)
+        #expect(Config.ModelEntry.guessAPI(for: "claude-opus-5") == "anthropic")
+        #expect(Config.ModelEntry.guessAPI(for: "GPT-6.1") == "openai")
+        #expect(Config.ModelEntry.guessAPI(for: "o4-mini") == "openai")
+        #expect(Config.ModelEntry.guessAPI(for: "gemini-4-argon") == "gemini")
+        #expect(Config.ModelEntry.guessAPI(for: "deepseek-v4") == nil)
     }
 }

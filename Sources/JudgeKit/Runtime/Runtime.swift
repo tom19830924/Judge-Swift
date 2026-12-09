@@ -189,9 +189,10 @@ public enum Runtime {
         var launched = false
         defer { if !launched { lock.release() } }
 
+        let loginCommand: @Sendable (String) -> String = { "judge login \(name) --provider \($0)" }
         let catalog = try ModelCatalog.build(
             providers: config.providers, secrets: secrets, authDirectory: paths.dir,
-            loginCommand: { "judge login \(name) --provider \($0)" })
+            loginCommand: loginCommand)
         let channelKind = try Registry.channel(id: config.channel.id)
         let channel = try channelKind.create(
             channelKind.fields.resolve(
@@ -212,6 +213,9 @@ public enum Runtime {
             tools: DefaultTools.all(workdir: cwd, secretKeys: secretKeys, registry: commands),
             maxSteps: config.steps,
             logger: logger,
+            settings: AgentSettings(
+                configPath: paths.config, secrets: secrets, authDirectory: paths.dir,
+                loginCommand: loginCommand),
         ) {
             SystemPrompt(identityPath: identityPath, channelName: channelName).text
         }

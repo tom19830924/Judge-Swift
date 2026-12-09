@@ -116,7 +116,8 @@ public struct ModelCatalog: Sendable {
 ///
 /// 已知的取捨：切換了但還沒聊就重啟，會回到原本那家（db 裡最後一則回覆還是它的）。
 public actor ModelSelection {
-    public nonisolated let catalog: ModelCatalog
+    /// `/models` 換了某家的模型就換掉它的用戶端（``replace(_:)``），所以不是建好就固定
+    public private(set) var catalog: ModelCatalog
     private var chosen: [String: Int] = [:]
 
     public init(catalog: ModelCatalog) {
@@ -138,6 +139,16 @@ public actor ModelSelection {
         guard catalog.options.indices.contains(index) else { return false }
         chosen[chatID] = index
         return true
+    }
+
+    /// 換掉某家服務商的用戶端（`/models` 換了它的模型）。清單裡沒有這家就什麼都不改。
+    /// 每個聊天室選的是第幾家，位置不變，所以正在用這家的聊天室下一輪就會用新的模型
+    public func replace(_ option: ModelOption) {
+        var options = catalog.options
+        guard let index = options.firstIndex(where: { $0.provider == option.provider }) else { return }
+        options[index] = option
+        catalog = ModelCatalog(
+            options: options, secretKeys: catalog.secretKeys, loginRequired: catalog.loginRequired)
     }
 
     /// 照這段對話最後一則模型回覆的服務商切過去。沒有回覆、或那家已經不在設定檔裡，就用第一個

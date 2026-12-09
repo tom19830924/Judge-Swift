@@ -86,11 +86,23 @@ struct AgentSetupTests {
         try await withTempDir { cwd in
             try FileManager.default.createDirectory(
                 atPath: cwd + "/.judge/taken", withIntermediateDirectories: true)
+            try "{}".write(toFile: cwd + "/.judge/taken/config.json", atomically: true, encoding: .utf8)
             let script = Script(secrets: ["123:good"], answers: ["中文", "-x", "taken", "ok_1", "42"])
             let name = try await script.setup().run(cwd: cwd)
             #expect(name == "ok_1")
             #expect(script.printed.filter { $0.contains("名稱只能用") }.count == 2)
             #expect(script.printed.contains { $0.contains("「taken」已經有了") })
+        }
+    }
+
+    @Test("名稱是個空資料夾（沒有 config.json）時可以直接用，設定檔寫進去")
+    func reusesEmptyFolder() async throws {
+        try await withTempDir { cwd in
+            try FileManager.default.createDirectory(
+                atPath: cwd + "/.judge/judge", withIntermediateDirectories: true)
+            let script = Script(secrets: ["123:good"], answers: ["judge", "42"])
+            #expect(try await script.setup().run(cwd: cwd) == "judge")
+            #expect(FileManager.default.fileExists(atPath: cwd + "/.judge/judge/config.json"))
         }
     }
 

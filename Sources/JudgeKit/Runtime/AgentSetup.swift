@@ -99,7 +99,8 @@ struct AgentSetup {
                 output("名稱只能用英文字母、數字、- 或 _，而且第一個字要是英文字母或數字。")
                 continue
             }
-            guard !FileManager.default.fileExists(atPath: home + "/" + name) else {
+            // 空的、或沒有 config.json 的資料夾不算代理人，可以直接拿來用
+            guard !AgentPaths.isAgent(home + "/" + name) else {
                 output("「\(name)」已經有了，換一個名稱。")
                 continue
             }
@@ -128,7 +129,7 @@ struct AgentSetup {
         try files.createDirectory(
             atPath: paths.home, withIntermediateDirectories: true, attributes: privateFolder)
         try files.createDirectory(
-            atPath: paths.dir, withIntermediateDirectories: false, attributes: privateFolder)
+            atPath: paths.dir, withIntermediateDirectories: true, attributes: privateFolder)
 
         let env = Data("TELEGRAM_BOT_TOKEN=\(token)\n".utf8)
         let privateFile: [FileAttributeKey: Any] = [.posixPermissions: 0o600]

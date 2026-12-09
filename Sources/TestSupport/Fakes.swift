@@ -52,6 +52,29 @@ public actor FakeChannel: Channel {
         statusControls[index].append(controls)
     }
 
+    /// 刪掉的訊息編號
+    public private(set) var deleted: [String] = []
+
+    public func deleteMessage(chatID: String, messageID: String) async throws {
+        deleted.append(messageID)
+    }
+
+    /// 送出的選單訊息，每則記錄它歷次的內容（含第一次送出的），編號是 "menu-0"、"menu-1"…
+    public private(set) var menus: [[(text: String, rows: [[MenuButton]])]] = []
+
+    public func sendMenu(chatID: String, text: String, rows: [[MenuButton]]) async throws -> MenuMessage {
+        let index = menus.count
+        menus.append([(text, rows)])
+        return MenuMessage(id: "menu-\(index)") { [weak self] updated, rows in
+            await self?.appendMenu(at: index, updated, rows)
+        }
+    }
+
+    private func appendMenu(at index: Int, _ text: String, _ rows: [[MenuButton]]) {
+        guard menus.indices.contains(index) else { return }
+        menus[index].append((text, rows))
+    }
+
     /// 每則狀態訊息最後顯示的內容
     public var finalStatuses: [String] { statuses.compactMap(\.last) }
 

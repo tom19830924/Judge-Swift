@@ -12,6 +12,26 @@ protocol ChatCommand: Sendable {
     ///   - argument: 指令名之後的文字，前後空白已經去掉
     ///   - context: 回覆用戶、讀寫對話用
     func run(argument: String, context: CommandContext) async
+    /// 按了這個指令開的選單上的按鈕（``MenuButton`` 的 data 以「指令名:」開頭）。沒有選單的指令不用實作
+    func press(_ press: MenuPress, context: CommandContext) async
+}
+
+extension ChatCommand {
+    func press(_ press: MenuPress, context: CommandContext) async {}
+}
+
+/// 每個聊天室開著的選單的狀態。指令本身沒有狀態，按鈕按下去時從這裡找回當時的選單
+actor MenuStates {
+    private var states: [String: any Sendable] = [:]
+
+    func get<State: Sendable>(_ key: String, as type: State.Type) -> State? {
+        states[key] as? State
+    }
+
+    /// 給 nil 就是關掉這份選單
+    func set(_ key: String, _ state: (any Sendable)?) {
+        states[key] = state
+    }
 }
 
 /// 指令跑起來的環境。指令只透過這裡碰對話和通訊軟體，不用認識 ``Agent``。
@@ -23,6 +43,10 @@ struct CommandContext: Sendable {
     /// 需要問模型的指令（例如 /rename 取名）也用它，問答不會寫進對話
     let models: ModelSelection
     let typing: TypingIndicator
+    /// 開著的選單的狀態
+    let menus: MenuStates
+    /// 讀寫 config.json、建新的用戶端（`/models` 用）。測試和沒有設定檔的場合是 nil
+    let settings: AgentSettings?
 
     /// 回覆用戶。送不出去也沒有別的地方可以報，所以不丟錯。
     func reply(_ text: String, buttons: [ChoiceButton] = []) async {
@@ -43,6 +67,7 @@ struct CommandRouter: Sendable {
         ResumeCommand(),
         RenameCommand(),
         ProvidersCommand(),
+        ModelsCommand(),
         StatusCommand(),
     ])
 
@@ -56,5 +81,11 @@ struct CommandRouter: Sendable {
             return
         }
         await command.run(argument: invocation.argument, context: context)
+    }
+
+    /// 按了選單按鈕：照 data 開頭的指令名交給開這份選單的指令。找不到就不理
+    func press(_ press: MenuPress, context: CommandContext) async {
+        let name = press.data.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+        await commands.first { $0.spec.name == name }?.press(press, context: context)
     }
 }

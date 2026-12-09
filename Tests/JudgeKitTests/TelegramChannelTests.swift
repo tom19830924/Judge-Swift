@@ -59,7 +59,7 @@ struct TelegramChannelTests {
     func acceptsAllowedPrivateMessage() {
         #expect(
             converter().incoming(from: update())
-                == IncomingMessage(chatID: "100", userID: "42", text: "你好"))
+                == IncomingMessage(chatID: "100", userID: "42", text: "你好", messageID: "7"))
     }
 
     @Test("Telegram 標成指令的訊息會帶著指令送進來")
@@ -200,7 +200,7 @@ struct TelegramChannelTests {
 
         #expect(await received.texts.isEmpty)
         let body = try await transport.requestBody(2)
-        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.expiredNote)")
+        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.closedNote)")
     }
 
     @Test("按下狀態訊息上的停止按鈕，轉成控制事件交出去，不碰等待中的問題")
@@ -243,6 +243,75 @@ struct TelegramChannelTests {
         #expect(try await transport.requestBody(2)["reply_markup"]?["inline_keyboard"] == .array([]))
     }
 
+    @Test("選單訊息帶著選單前綴送出，改寫時換上新的按鈕，給空的就收掉")
+    func sendsMenu() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let menu = try await makeChannel(transport).sendMenu(
+            chatID: "100", text: "選模型", rows: [[MenuButton(label: "gpt", data: "models:c0")]])
+        #expect(menu.id == "7")
+        await menu.update("已換成 gpt", [])
+
+        let sent = try await transport.requestBody(0)
+        let button = sent["reply_markup"]?["inline_keyboard"]?.arrayValue?.first?.arrayValue?.first
+        #expect(button?["callback_data"]?.stringValue == TelegramChannel.menuPrefix + "models:c0")
+        #expect(await transport.requests[1].url.path == "/botT/editMessageText")
+        #expect(try await transport.requestBody(1)["reply_markup"]?["inline_keyboard"] == .array([]))
+    }
+
+    @Test("按下目前那份選單的按鈕，轉成選單事件交出去：不當成打字，也不收掉按鈕")
+    func forwardsMenuButton() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        _ = try await channel.sendMenu(
+            chatID: "100", text: "選模型", rows: [[MenuButton(label: "a", data: "models:c0")]])
+        let box = MenuBox()
+        await channel.handle(callback(data: TelegramChannel.menuPrefix + "models:p1")) { await box.set($0) }
+
+        let incoming = try #require(await box.value)
+        #expect(incoming.menu == MenuPress(messageID: "7", data: "models:p1"))
+        #expect(incoming.text.isEmpty && incoming.command == nil)
+        // 只回報收到，選單由開它的指令自己改寫
+        #expect(
+            await transport.requests.map(\.url.path) == ["/botT/sendMessage", "/botT/answerCallbackQuery"])
+        #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7))
+    }
+
+    @Test("選單開著時用戶打字或下指令：選單收掉按鈕、接上已取消，之後指令再改寫也不會把按鈕加回去")
+    func typingCancelsMenu() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":{"message_id":7}}"#)
+        let channel = makeChannel(transport)
+        let menu = try await channel.sendMenu(
+            chatID: "100", text: "選模型", rows: [[MenuButton(label: "a", data: "models:c0")]])
+        await channel.settlePendingPrompt(chatID: "100")
+        let cancel = try await transport.requestBody(1)
+        #expect(cancel["text"]?.stringValue == "選模型\n\n" + TelegramChannel.closedNote)
+        #expect(cancel["reply_markup"]?["inline_keyboard"] == .array([]))
+
+        await menu.update("選模型（第 2 頁）", [[MenuButton(label: "b", data: "models:c1")]])
+        #expect(await transport.requests.count == 2, "已經收掉的選單不該再被改寫")
+    }
+
+    @Test("又送出新的選項時，之前那則（選單或問題）收掉按鈕；按舊選單的按鈕只留下說明")
+    func newOptionsReplaceOld() async throws {
+        let transport = FakeTransport(
+            replies: [
+                .json(#"{"ok":true,"result":{"message_id":7}}"#),
+                .json(#"{"ok":true,"result":true}"#),
+                .json(#"{"ok":true,"result":{"message_id":8}}"#),
+            ], fallback: .json(#"{"ok":true,"result":true}"#))
+        let channel = makeChannel(transport)
+        _ = try await channel.sendMenu(
+            chatID: "100", text: "選模型", rows: [[MenuButton(label: "a", data: "models:c0")]])
+        try await channel.send(chatID: "100", text: "選服務商", buttons: [ChoiceButton("mixroute")])
+        let replaced = try await transport.requestBody(1)
+        #expect(replaced["text"]?.stringValue == "選模型\n\n" + TelegramChannel.closedNote)
+        #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 8))
+
+        let box = MenuBox()
+        await channel.handle(callback(data: TelegramChannel.menuPrefix + "models:c0")) { await box.set($0) }
+        #expect(await box.value == nil, "舊選單的按鈕不該交出去")
+    }
+
     @Test("沒送過任何按鈕時，按鈕事件一律當成過期")
     func treatsUnknownButtonAsExpired() async throws {
         // 重啟後記憶清空就是這個情況：代理人對當時的狀況也沒有記憶了
@@ -251,7 +320,7 @@ struct TelegramChannelTests {
         await makeChannel(transport).handle(callback()) { await received.add($0.text) }
         #expect(await received.texts.isEmpty)
         let expired = try await transport.requestBody(1)["text"]?.stringValue
-        #expect(expired == "要開始嗎？\n\n\(TelegramChannel.expiredNote)")
+        #expect(expired == "要開始嗎？\n\n\(TelegramChannel.closedNote)")
     }
 
     @Test("送出新的按鈕會讓同一個聊天室的舊按鈕失效")
@@ -302,7 +371,7 @@ struct TelegramChannelTests {
 
         let body = try await transport.requestBody(1)
         #expect(await transport.requests[1].url.path == "/botT/editMessageText")
-        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.typedNote)")
+        #expect(body["text"]?.stringValue == "要開始嗎？\n\n\(TelegramChannel.closedNote)")
         // 按鈕移掉了，之後滑回去也按不到
         #expect(body["reply_markup"]?["inline_keyboard"] == .array([]))
         #expect(await channel.latestPrompt.isLatest(chatID: "100", messageID: 7) == false)
@@ -325,7 +394,7 @@ struct TelegramChannelTests {
         await channel.settlePendingPrompt(chatID: "100")
 
         let body = try await transport.requestBody(2)
-        #expect(body["text"]?.stringValue == "\(tail)\n\n\(TelegramChannel.typedNote)")
+        #expect(body["text"]?.stringValue == "\(tail)\n\n\(TelegramChannel.closedNote)")
     }
 
     @Test("拿不到原文時，問題那則整則改寫成結果")
@@ -509,6 +578,12 @@ func waitUntil(timeout: Duration = .seconds(10), _ condition: @Sendable () async
 actor Received {
     var texts: [String] = []
     func add(_ text: String) { texts.append(text) }
+}
+
+/// 記下交出去的那則訊息
+actor MenuBox {
+    var value: IncomingMessage?
+    func set(_ value: IncomingMessage) { self.value = value }
 }
 
 /// 記下交出去的控制事件

@@ -47,6 +47,19 @@ struct ModelCatalogTests {
         #expect(await models.current(chatID: "2").provider == "mixroute")
     }
 
+    @Test("換掉某家的用戶端：正在用這家的聊天室接著就用新的模型，別家不受影響")
+    func replacesOption() async throws {
+        let models = try selection()
+        await models.select(1, chatID: "1")
+        await models.replace(
+            ModelOption(client: FakeModel(provider: "linkai", model: "new", replies: []), api: "anthropic"))
+        #expect(await models.current(chatID: "1").label == "linkai / new")
+        #expect(await models.current(chatID: "2").label == "mixroute / claude-a")
+        // 清單裡沒有的服務商不會被加進來
+        await models.replace(ModelOption(client: FakeModel(provider: "nope", replies: []), api: "openai"))
+        #expect(await models.catalog.options.count == 2)
+    }
+
     @Test("還沒有回覆、或那家服務商已經不在設定檔裡，就用第一個")
     func followsFallsBackToFirst() async throws {
         let models = try selection()

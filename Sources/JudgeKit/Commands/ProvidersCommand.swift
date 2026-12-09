@@ -9,7 +9,7 @@ struct ProvidersCommand: ChatCommand {
     let spec = Command(name: "providers", description: "換這個聊天室用的服務商")
 
     func run(argument: String, context: CommandContext) async {
-        let options = context.models.catalog.options
+        let options = await context.models.catalog.options
         let current = await context.models.index(chatID: context.chatID)
         guard !argument.isEmpty else {
             await showList(options, current: current, context: context)

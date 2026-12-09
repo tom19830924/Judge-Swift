@@ -87,6 +87,17 @@ public struct Config: Codable, Sendable, Equatable {
             self.options = options
         }
 
+        /// 從模型名稱看要用哪種 API，看不出來回 nil（之後問用戶）。只在用戶選模型時用，選完就寫進設定檔
+        static func guessAPI(for model: String) -> String? {
+            let name = model.lowercased()
+            if name.hasPrefix("claude") { return "anthropic" }
+            if name.hasPrefix("gemini") { return "gemini" }
+            if name.hasPrefix("gpt") || name.hasPrefix("chatgpt") { return "openai" }
+            // o1、o3、o4-mini 這類
+            if name.hasPrefix("o"), name.dropFirst().first?.isNumber == true { return "openai" }
+            return nil
+        }
+
         /// 從服務商那層剩下的欄位拆出來
         init(fields: Settings, owner: String) throws {
             var fields = fields

@@ -39,12 +39,18 @@ public struct AgentPaths: Sendable {
         return path
     }
 
-    /// 列出 judge 資料夾底下有哪些代理人，給錯誤訊息用
+    /// 列出 judge 資料夾底下有哪些代理人。資料夾裡要有 config.json 才算：
+    /// 空的、或還沒設定好的資料夾不算，`judge run` 才會進入初始化流程
     public static func listAgents(home: String, fileManager: FileManager = .default) -> [String] {
         let names = (try? fileManager.contentsOfDirectory(atPath: home)) ?? []
         return names.filter { name in
-            isDirectory(home + "/" + name, fileManager: fileManager) && !name.hasPrefix(".")
+            isAgent(home + "/" + name, fileManager: fileManager) && !name.hasPrefix(".")
         }.sorted()
+    }
+
+    /// 這個資料夾是一個代理人：有 config.json
+    static func isAgent(_ dir: String, fileManager: FileManager = .default) -> Bool {
+        isDirectory(dir, fileManager: fileManager) && fileManager.fileExists(atPath: dir + "/config.json")
     }
 
     static func isDirectory(_ path: String, fileManager: FileManager) -> Bool {

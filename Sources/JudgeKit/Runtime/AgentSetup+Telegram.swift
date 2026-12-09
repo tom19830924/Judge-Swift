@@ -1,36 +1,6 @@
 import Foundation
 import Foundry
 import HTTPKit
-import TelegramKit
-
-/// 設定模式用到的 Telegram 操作。正式用 `TelegramClient`，測試換成假的
-protocol SetupMessenger: Sendable {
-    /// 送出一則訊息，回傳它的編號（之後要原地更新、或判斷按的是不是這則的按鈕）
-    func send(chatID: String, text: String, markup: InlineKeyboardMarkup?) async throws -> Int64
-    /// 改寫訊息的文字和按鈕
-    func edit(chatID: String, messageID: Int64, text: String, markup: InlineKeyboardMarkup) async throws
-    func delete(chatID: String, messageID: Int64) async throws
-    /// 回報收到按鈕點擊，手機上的按鈕才會停止轉圈
-    func answer(callbackID: String) async throws
-}
-
-extension TelegramClient: SetupMessenger {
-    func send(chatID: String, text: String, markup: InlineKeyboardMarkup?) async throws -> Int64 {
-        try await sendMessage(chatID: chatID, text: text, replyMarkup: markup).last?.messageID ?? 0
-    }
-
-    func edit(chatID: String, messageID: Int64, text: String, markup: InlineKeyboardMarkup) async throws {
-        try await editMessageText(chatID: chatID, messageID: messageID, text: text, replyMarkup: markup)
-    }
-
-    func delete(chatID: String, messageID: Int64) async throws {
-        try await deleteMessage(chatID: chatID, messageID: messageID)
-    }
-
-    func answer(callbackID: String) async throws {
-        try await answerCallbackQuery(id: callbackID)
-    }
-}
 
 extension AgentSetup {
     /// 還沒開始設定時，收到訊息的回覆
@@ -38,64 +8,66 @@ extension AgentSetup {
 
     /// 讓機器人上線，在 Telegram 上用 `/init` 設定模型。設定完成就回傳，由 `Runtime.run` 接著用正常模式啟動。
     ///
-    /// 不經過一般對話用的 `TelegramChannel`：設定時要勾選清單、刪掉貼了 key 的訊息，
-    /// 交接前也要先跟 Telegram 確認訊息都處理完了，這些都要自己控制。
+    /// 跟正常模式一樣走 ``Channel``（`TelegramChannel`）：只理白名單裡的帳號，選單用 `sendMenu`，
+    /// 「同一個聊天室同時只有一則能選」也由它統一處理，這裡不用自己收按鈕。
+    ///
+    /// 交接給正常模式時不另外跟 Telegram 確認訊息處理完了：最後那次按鈕如果被正常模式再收到一次，
+    /// 它不是目前的選單，只會被收掉、接上「已處理」，不會交給指令或模型。
     /// - Throws: ``RuntimeError`` 如果設定檔讀不到、缺 token 或主人的帳號，或同一個代理人已經在跑
     static func serve(paths: AgentPaths, logger: Logger) async throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: paths.config))
         let config = try JSONDecoder().decode(Config.self, from: data)
-        guard let token = DotEnv.load(from: paths.env)["TELEGRAM_BOT_TOKEN"], !token.isEmpty else {
-            throw RuntimeError.message("\(paths.env) 少了 TELEGRAM_BOT_TOKEN")
-        }
-        let owners = Set(
-            (config.channel.settings["allowedUserIds"]?.stringValue ?? "")
-                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
-        guard !owners.isEmpty else {
-            throw RuntimeError.message("\(paths.config) 少了允許的 Telegram 帳號（allowedUserIds）")
-        }
-
         let lock = try PIDLock.acquire(path: paths.pid)
         defer { lock.release() }
+        let kind = try Registry.channel(id: config.channel.id)
+        let channel = try kind.create(
+            kind.fields.resolve(
+                stored: config.channel.settings, secrets: DotEnv.load(from: paths.env),
+                owner: kind.displayName),
+            logger)
         // 設定模式沒有指令可跑，傳一個空的進去，Ctrl+C 時照樣會放掉鎖
         let interrupts = Runtime.installInterruptHandlers(
             commands: ShellProcessRegistry(), lock: lock, logger: logger)
         defer { for source in interrupts { source.cancel() } }
 
-        let client = TelegramClient(token: token)
-        logger.log("Judge 已啟動（設定模式）：\(paths.name)，還沒設定模型，在 Telegram 打 /init 設定")
+        logger.log("Judge 已啟動（設定模式）：\(paths.name)，還沒設定模型，在 \(kind.displayName) 打 /init 設定")
         do {
-            try await client.setMyCommands([TelegramCommand(command: "init", description: "設定模型")])
+            try await channel.setCommands([Command(name: "init", description: "設定模型")])
         } catch {
             logger.log("指令選單註冊失敗：\(error.readableMessage)")
         }
 
-        var flow = InitFlow(fetchModels: listModels)
-        var offset: Int64 = 0
-        while true {
-            let updates: [TelegramUpdate]
-            do {
-                updates = try await client.getUpdates(offset: offset)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                logger.log("Telegram 收訊息失敗，重試中：\(error.readableMessage)")
-                try await Task.sleep(for: .seconds(3))
-                continue
-            }
-            for update in updates {
-                offset = update.updateID + 1
-                guard let result = await flow.handle(update, owners: owners, messenger: client) else {
-                    continue
+        let session = InitSession(flow: InitFlow(fetchModels: listModels))
+        let result = try await waitForSetup(channel: channel, session: session)
+        try save(result, paths: paths, config: config)
+        try? await channel.send(chatID: result.chatID, text: result.summary)
+        logger.log("設定完成：\(result.provider.id) / \(result.provider.model.model)，切換成正常模式")
+    }
+
+    /// 收訊息交給 `/init` 的流程，直到設定完成。完成就停止收訊息，讓正常模式接手
+    static func waitForSetup(channel: any Channel, session: InitSession) async throws -> InitResult {
+        let (results, continuation) = AsyncStream<InitResult>.makeStream()
+        return try await withThrowingTaskGroup(of: InitResult?.self) { group in
+            group.addTask {
+                try await channel.start { incoming in
+                    if let result = await session.handle(incoming, channel: channel) {
+                        continuation.yield(result)
+                    }
                 }
-                try save(result, paths: paths, config: config)
-                if let chatID = result.chatID {
-                    _ = try? await client.send(chatID: chatID, text: result.summary, markup: nil)
-                }
-                logger.log("設定完成：\(result.provider.id) / \(result.provider.model.model)，切換成正常模式")
-                // 跟 Telegram 確認到這一則為止都處理完了，正常模式從頭拿訊息時才不會再收到一次
-                _ = try? await client.getUpdates(offset: offset, timeout: 0)
-                return
+                return nil
             }
+            group.addTask {
+                for await result in results { return result }
+                return nil
+            }
+            while let next = try await group.next() {
+                if let result = next {
+                    group.cancelAll()
+                    continuation.finish()
+                    return result
+                }
+            }
+            throw RuntimeError.message("設定模式意外結束")
         }
     }
 
@@ -130,13 +102,30 @@ extension AgentSetup {
     }
 }
 
+/// 把 ``InitFlow`` 包成 actor：收訊息的閉包要能共用它，一次處理一則
+actor InitSession {
+    private var flow: InitFlow
+
+    init(flow: InitFlow) {
+        self.flow = flow
+    }
+
+    func handle(_ incoming: IncomingMessage, channel: any Channel) async -> InitResult? {
+        // 先拿出來改再放回去：actor 的屬性不能直接交給 async 的 mutating 方法。訊息一次只來一則，不會互相蓋掉
+        var flow = flow
+        let result = await flow.handle(incoming, channel: channel)
+        self.flow = flow
+        return result
+    }
+}
+
 /// `/init` 設定完的結果
 struct InitResult: Equatable {
     var provider: Config.Provider
     var keyName: String
     var key: String
     /// 在哪個聊天室設定的，完成訊息送到這裡
-    var chatID: String?
+    var chatID: String
 
     /// 設定完成時給用戶看的摘要
     var summary: String {
@@ -148,140 +137,123 @@ struct InitResult: Equatable {
     }
 }
 
-/// `/init` 在 Telegram 上的一問一答：網址 → API key → 選一個模型 → （名稱看不出 API 時）選 API。
+/// `/init` 的一問一答：網址 → API key → 選一個模型 →（名稱看不出 API 時）選 API。
 ///
-/// 一次處理一筆 Telegram 更新，狀態留在 ``step``。設定完回傳 ``InitResult``，寫檔交給呼叫端。
+/// 一次處理一則訊息，狀態留在 ``step``。選模型和選 API 在同一則選單訊息裡原地改寫。
+/// 設定完回傳 ``InitResult``，寫檔交給呼叫端。
 struct InitFlow {
     enum Step: Equatable {
         case idle
         case askingURL
         case askingKey(url: String)
-        case choosing(url: String, key: String, picker: TelegramPicker, messageID: Int64)
-        case askingAPI(url: String, key: String, model: String, messageID: Int64)
+        case choosing(url: String, key: String, picker: MenuPicker)
+        case askingAPI(url: String, key: String, model: String)
     }
 
     var step = Step.idle
+    /// 選模型那則選單。選 API 也改寫同一則
+    var menu: MenuMessage?
     var fetchModels: @Sendable (_ baseURL: String, _ key: String) async throws -> [String]
 
-    static let pickerPrefix = "#init:m:"
-    static let apiPrefix = "#init:api:"
+    static let prefix = "init:"
     static let apis = ["anthropic", "openai", "gemini"]
     static let askURL = "開始設定模型。\n先輸入服務商的網址，例如 https://api.mixroute.ai"
 
-    /// 處理一筆更新。只理主人的私訊和按鈕，其他的略過。設定完成時回傳結果
-    mutating func handle(
-        _ update: TelegramUpdate, owners: Set<String>, messenger: some SetupMessenger,
-    ) async -> InitResult? {
-        if let message = update.message, let from = message.from, let text = message.text,
-            message.chat.type == "private", owners.contains(String(from.id))
-        {
-            let name = message.command?.name ?? ""
-            let isInit = name == "/init" || name.hasPrefix("/init@")
-            return await receive(
-                text: text, isInit: isInit, chatID: String(message.chat.id), messageID: message.messageID,
-                messenger: messenger)
+    /// 處理一則訊息（白名單已經由 `TelegramChannel` 過濾過）。設定完成時回傳結果
+    mutating func handle(_ incoming: IncomingMessage, channel: any Channel) async -> InitResult? {
+        let chatID = incoming.chatID
+        if let press = incoming.menu {
+            return await pressed(press, chatID: chatID, channel: channel)
         }
-        if let query = update.callbackQuery, let message = query.message,
-            message.chat.type == "private", owners.contains(String(query.from.id))
-        {
-            try? await messenger.answer(callbackID: query.id)
-            return await press(
-                data: query.data ?? "", chatID: String(message.chat.id), messageID: message.messageID,
-                messenger: messenger)
+        // 選單開著時打字或下指令：選單的按鈕 `TelegramChannel` 已經收掉了，這裡只要讓流程回到起點
+        let menuWasOpen: Bool
+        switch step {
+        case .choosing, .askingAPI: menuWasOpen = true
+        default: menuWasOpen = false
         }
-        return nil
-    }
-
-    /// 收到一則文字訊息
-    mutating func receive(
-        text: String, isInit: Bool, chatID: String, messageID: Int64, messenger: some SetupMessenger,
-    ) async -> InitResult? {
+        if menuWasOpen { menu = nil }
         // 隨時都可以重來
-        if isInit {
+        if incoming.command?.name == "init" {
             step = .askingURL
-            await say(Self.askURL, to: chatID, messenger)
+            await say(Self.askURL, to: chatID, channel)
+            return nil
+        }
+        if menuWasOpen {
+            step = .idle
+            await say("已取消設定。打 /init 重新開始。", to: chatID, channel)
             return nil
         }
         switch step {
-        case .idle:
-            await say(AgentSetup.notReadyReply, to: chatID, messenger)
+        case .idle, .choosing, .askingAPI:
+            await say(AgentSetup.notReadyReply, to: chatID, channel)
         case .askingURL:
-            guard let url = Self.normalizedURL(text) else {
-                await say("網址要是 http:// 或 https:// 開頭，例如 https://api.mixroute.ai", to: chatID, messenger)
+            guard let url = Self.normalizedURL(incoming.text) else {
+                await say("網址要是 http:// 或 https:// 開頭，例如 https://api.mixroute.ai", to: chatID, channel)
                 return nil
             }
             step = .askingKey(url: url)
-            await say("輸入 API key。讀到後我會馬上刪掉這則訊息。", to: chatID, messenger)
+            await say("輸入 API key。讀到後我會馬上刪掉這則訊息。", to: chatID, channel)
         case .askingKey(let url):
             // key 不要留在聊天紀錄上
-            try? await messenger.delete(chatID: chatID, messageID: messageID)
-            let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let messageID = incoming.messageID {
+                try? await channel.deleteMessage(chatID: chatID, messageID: messageID)
+            }
+            let key = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !key.isEmpty else { return nil }
-            await say("已收到 key（訊息已刪除），正在取得模型清單…", to: chatID, messenger)
-            await listModels(url: url, key: key, chatID: chatID, messenger: messenger)
-        case .choosing:
-            await say("請用上面的按鈕選一個模型。", to: chatID, messenger)
-        case .askingAPI:
-            await say("請用上面的按鈕選 API。", to: chatID, messenger)
+            await say("已收到 key（訊息已刪除），正在取得模型清單…", to: chatID, channel)
+            await listModels(url: url, key: key, chatID: chatID, channel: channel)
         }
         return nil
     }
 
-    /// 拿到網址和 key 後問有哪些模型，送出勾選清單。key 不能用就重問 key，其他錯誤多半是網址不對，重問網址
-    mutating func listModels(url: String, key: String, chatID: String, messenger: some SetupMessenger) async {
+    /// 拿到網址和 key 後問有哪些模型，送出選單。key 不能用就重問 key，其他錯誤多半是網址不對，重問網址
+    mutating func listModels(url: String, key: String, chatID: String, channel: any Channel) async {
         do {
             let models = try await fetchModels(url, key).sorted()
             guard !models.isEmpty else {
                 step = .askingURL
-                await say("\(url) 沒有列出任何模型。請重新輸入網址。", to: chatID, messenger)
+                await say("\(url) 沒有列出任何模型。請重新輸入網址。", to: chatID, channel)
                 return
             }
-            let picker = TelegramPicker(options: models, prefix: Self.pickerPrefix)
-            let messageID = await say(Self.choosingText(picker), to: chatID, messenger, markup: picker.markup)
-            step = .choosing(url: url, key: key, picker: picker, messageID: messageID ?? 0)
+            let picker = MenuPicker(options: models, prefix: Self.prefix)
+            menu = try? await channel.sendMenu(
+                chatID: chatID, text: Self.choosingText(picker), rows: picker.rows)
+            step = .choosing(url: url, key: key, picker: picker)
         } catch {
             if case HTTPError.status(let code, _) = error, code == 401 || code == 403 {
-                await say("這個 key 不能用（HTTP \(code)）。請重新輸入 API key。", to: chatID, messenger)
+                await say("這個 key 不能用（HTTP \(code)）。請重新輸入 API key。", to: chatID, channel)
                 return
             }
             step = .askingURL
-            await say("取得模型清單失敗（\(Self.brief(error))）。請重新輸入網址。", to: chatID, messenger)
+            await say("取得模型清單失敗（\(Self.brief(error))）。請重新輸入網址。", to: chatID, channel)
         }
     }
 
-    /// 按下按鈕。只認目前那則訊息上的按鈕，舊的不理
-    mutating func press(
-        data: String, chatID: String, messageID: Int64, messenger: some SetupMessenger,
-    ) async -> InitResult? {
+    /// 按下選單上的按鈕。只認目前那則選單（`TelegramChannel` 也擋過一次）
+    mutating func pressed(_ press: MenuPress, chatID: String, channel: any Channel) async -> InitResult? {
+        guard let menu, menu.id == press.messageID else { return nil }
         switch step {
-        case .choosing(let url, let key, var picker, let current) where current == messageID:
-            switch picker.handle(data) {
+        case .choosing(let url, let key, var picker):
+            switch picker.handle(press.data) {
             case .paged:
-                step = .choosing(url: url, key: key, picker: picker, messageID: current)
-                try? await messenger.edit(
-                    chatID: chatID, messageID: current, text: Self.choosingText(picker), markup: picker.markup
-                )
+                step = .choosing(url: url, key: key, picker: picker)
+                await menu.update(Self.choosingText(picker), picker.rows)
             case .chosen(let model):
-                try? await messenger.edit(
-                    chatID: chatID, messageID: current, text: "已選擇：\(model)", markup: .empty)
-                if let api = Self.guessAPI(model) {
-                    return finish(url: url, key: key, model: model, api: api, chatID: chatID)
+                guard let api = Config.ModelEntry.guessAPI(for: model) else {
+                    step = .askingAPI(url: url, key: key, model: model)
+                    await menu.update(Self.apiQuestion(model), Self.apis.map { [Self.apiButton($0)] })
+                    return nil
                 }
-                let buttons = Self.apis.map {
-                    InlineKeyboardButton(text: $0, callbackData: Self.apiPrefix + $0)
-                }
-                let question = await say(
-                    "「\(model)」從名稱看不出要用哪種 API，請選一個：", to: chatID, messenger,
-                    markup: InlineKeyboardMarkup(oneButtonPerRow: buttons))
-                step = .askingAPI(url: url, key: key, model: model, messageID: question ?? 0)
+                await menu.update("已選擇：\(model)", [])
+                return finish(url: url, key: key, model: model, api: api, chatID: chatID)
             case nil:
                 break
             }
-        case .askingAPI(let url, let key, let model, let current) where current == messageID:
-            let api = String(data.dropFirst(Self.apiPrefix.count))
-            guard data.hasPrefix(Self.apiPrefix), Self.apis.contains(api) else { return nil }
-            try? await messenger.edit(
-                chatID: chatID, messageID: current, text: "「\(model)」用 \(api)", markup: .empty)
+        case .askingAPI(let url, let key, let model):
+            let head = Self.prefix + "api:"
+            let api = String(press.data.dropFirst(head.count))
+            guard press.data.hasPrefix(head), Self.apis.contains(api) else { return nil }
+            await menu.update("已選擇：\(model)（\(api)）", [])
             return finish(url: url, key: key, model: model, api: api, chatID: chatID)
         default:
             break
@@ -292,22 +264,27 @@ struct InitFlow {
     /// 都問完了：組出設定結果，回到還沒開始的狀態
     mutating func finish(url: String, key: String, model: String, api: String, chatID: String) -> InitResult {
         step = .idle
+        menu = nil
         let id = Self.providerID(from: url)
         return InitResult(
             provider: Config.Provider(id: id, baseURL: url, model: Config.ModelEntry(model: model, api: api)),
             keyName: ModelCatalog.keyName(for: id), key: key, chatID: chatID)
     }
 
-    /// 送一則訊息，回傳它的編號。送不出去回 nil（網路問題），流程照樣往下走
-    @discardableResult
-    func say(
-        _ text: String, to chatID: String, _ messenger: some SetupMessenger,
-        markup: InlineKeyboardMarkup? = nil,
-    ) async -> Int64? {
-        try? await messenger.send(chatID: chatID, text: text, markup: markup)
+    /// 送一則訊息。送不出去（網路問題）也照樣往下走
+    func say(_ text: String, to chatID: String, _ channel: any Channel) async {
+        try? await channel.send(chatID: chatID, text: text)
     }
 
-    static func choosingText(_ picker: TelegramPicker) -> String {
+    static func apiButton(_ api: String) -> MenuButton {
+        MenuButton(label: api, data: prefix + "api:" + api)
+    }
+
+    static func apiQuestion(_ model: String) -> String {
+        "「\(model)」從名稱看不出要用哪種 API，請選一個："
+    }
+
+    static func choosingText(_ picker: MenuPicker) -> String {
         var text = "選擇要用的模型："
         if picker.pageCount > 1 { text += "\n第 \(picker.page + 1)/\(picker.pageCount) 頁" }
         return text
@@ -333,17 +310,6 @@ struct InitFlow {
         let label = labels.count >= 2 ? labels[labels.count - 2] : labels.first ?? ""
         let id = label.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         return id.isEmpty ? "provider" : id
-    }
-
-    /// 從模型名稱看要用哪種 API，看不出來回 nil（之後問用戶）
-    static func guessAPI(_ model: String) -> String? {
-        let name = model.lowercased()
-        if name.hasPrefix("claude") { return "anthropic" }
-        if name.hasPrefix("gemini") { return "gemini" }
-        if name.hasPrefix("gpt") || name.hasPrefix("chatgpt") { return "openai" }
-        // o1、o3、o4-mini 這類
-        if name.hasPrefix("o"), name.dropFirst().first?.isNumber == true { return "openai" }
-        return nil
     }
 
     /// 錯誤的簡短說明：HTTP 錯誤只講狀態碼，回應本文太長
