@@ -82,10 +82,12 @@ struct ModelsCommandTests {
         let path = dir + "/config.json"
         try Self.config.write(toFile: path, atomically: true, encoding: .utf8)
         let secrets = ["MIXROUTE_API_KEY": "K", "LINKAI_API_KEY": "K"]
+        try "MIXROUTE_API_KEY=K\nLINKAI_API_KEY=K\n".write(
+            toFile: dir + "/.env", atomically: true, encoding: .utf8)
         let catalog = try ModelCatalog.build(
             providers: try Config.load(from: path).providers, secrets: secrets)
         let settings = AgentSettings(
-            configPath: path, secrets: secrets, authDirectory: dir, loginCommand: { $0 },
+            configPath: path, envPath: dir + "/.env", authDirectory: dir, loginCommand: { $0 },
             fetchModels: { _, _ in ["gpt-6", "claude-opus-5"] })
         let channel = FakeChannel()
         let agent = Agent(
@@ -146,6 +148,68 @@ struct ModelsCommandTests {
             #expect(await channel.menus[0].count == 2, "舊選單不該再被改寫")
             let saved = try Config.load(from: path)
             #expect(saved.providers[1].model.model == "claude-a")
+        }
+    }
+
+    // MARK: - /providers 新增服務商
+
+    @Test("/providers 清單最下面有新增服務商；問網址和 key 時打的字不送給模型，key 那則被刪掉")
+    func addsProvider() async throws {
+        try await withAgent { agent, channel, path in
+            await send(agent, "/providers")
+            #expect(await channel.sentButtonLabels.last?.last == "➕ 新增服務商")
+            await send(agent, "/providers add")
+            await send(agent, "https://api.example.com/v1")
+            await agent.handleMessage(
+                IncomingMessage(chatID: "1", userID: "42", text: "sk-new", messageID: "99"))
+            await agent.drain()
+            #expect(await channel.deleted == ["99"])
+
+            // 選模型、問推理設定，都在同一份選單
+            // 清單照名稱排序：c0 是 claude-opus-5、c1 是 gpt-6
+            await press(agent, "providers:add:c0")
+            await press(agent, "providers:add:think:on")
+            await press(agent, "providers:add:effort:default")
+
+            #expect(await channel.sentTexts.last?.contains("已新增並換成：example / claude-opus-5") == true)
+            let saved = try Config.load(from: path)
+            #expect(saved.providers.map(\.id) == ["mixroute", "linkai", "example"])
+            #expect(
+                saved.providers[2].model
+                    == Config.ModelEntry(
+                        model: "claude-opus-5", api: "anthropic", options: ["thinking": true]))
+            let env = try String(
+                contentsOfFile: path.replacingOccurrences(of: "config.json", with: ".env"), encoding: .utf8)
+            #expect(env.contains("EXAMPLE_API_KEY=sk-new"))
+            #expect(await agent.models.current(chatID: "1").label == "example / claude-opus-5")
+            // 新增完不再攔截打字：這句交給模型
+            #expect(await agent.awaitingInput["1"] == nil)
+        }
+    }
+
+    @Test("新增服務商途中下了別的指令就不再等網址")
+    func commandCancelsAdding() async throws {
+        try await withAgent { agent, _, _ in
+            await send(agent, "/providers add")
+            #expect(await agent.awaitingInput["1"] == "providers")
+            await send(agent, "/status")
+            #expect(await agent.awaitingInput["1"] == nil)
+        }
+    }
+
+    @Test("id 跟現有的服務商重複時加上數字，key 的名稱跟著改")
+    func renamesDuplicateProvider() async throws {
+        try await withAgent { agent, _, path in
+            await send(agent, "/providers add")
+            await send(agent, "https://api.mixroute.ai")
+            await send(agent, "sk-2")
+            await press(agent, "providers:add:c1")
+            await press(agent, "providers:add:effort:default")
+            let saved = try Config.load(from: path)
+            #expect(saved.providers.last?.id == "mixroute2")
+            let env = try String(
+                contentsOfFile: path.replacingOccurrences(of: "config.json", with: ".env"), encoding: .utf8)
+            #expect(env.contains("MIXROUTE2_API_KEY=sk-2"))
         }
     }
 }

@@ -214,7 +214,7 @@ public enum Runtime {
             maxSteps: config.steps,
             logger: logger,
             settings: AgentSettings(
-                configPath: paths.config, secrets: secrets, authDirectory: paths.dir,
+                configPath: paths.config, envPath: paths.env, authDirectory: paths.dir,
                 loginCommand: loginCommand),
         ) {
             SystemPrompt(identityPath: identityPath, channelName: channelName).text

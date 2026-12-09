@@ -4,14 +4,16 @@
 別家接 Gemini 的工具紀錄、Gemini 連續兩輪（自己的簽章要送回）、Gemini 一次多個工具、
 Gemini 問 ask 由別家回答、別家問 ask 由 Gemini 回答。
 
-同樣的 10 輪也寫成了自動測試 `Tests/JudgeKitTests/LiveCrossTest.swift`（假的 Telegram、真的模型）：
+同樣的 10 輪也寫成了自動測試 `Tests/JudgeKitTests/LiveCrossTest.swift`（假的 Telegram、真的模型）。
+它不讀設定檔的模型，自己用 mixroute 的 key 組出三個模型，`/providers 1`～`3` 就是 Claude、GPT、Gemini。
+手動在 Telegram 測的話，設定檔要有三家服務商，分別用這三個模型：
 
 ```
 JUDGE_LIVE=1 swift test --filter LiveCrossTest
 JUDGE_LIVE=1 JUDGE_LIVE_RUNS=3 swift test --filter LiveCrossTest   # 連跑 3 次
 ```
 
-手動在 Telegram 測的話，每一輪的做法都一樣：先打 `/model 幾號`，再貼「要輸入的話」或按按鈕。
+手動在 Telegram 測的話，每一輪的做法都一樣：先打 `/providers 幾號`，再貼「要輸入的話」或按按鈕。
 
 ## 模型編號
 
@@ -52,7 +54,7 @@ rm -rf /tmp/mg
 /new
 ```
 ```
-/model 3
+/providers 3
 ```
 ```
 暗號是「紅狐73」，請記住，不要寫進任何檔案。接著用 write_file 工具在 /tmp/mg/ 裡逐一建立兩個檔：a.txt 內容是 12，b.txt 內容是 34（write_file 會自動建立資料夾，不要用 run_command）。一次只建一個檔，建好一個再建下一個。
@@ -65,7 +67,7 @@ rm -rf /tmp/mg
 ## 第 2 輪 — m-Claude（接 Gemini 的工具紀錄）
 
 ```
-/model 1
+/providers 1
 ```
 ```
 請在同一步裡同時呼叫兩次 read_file，讀 /tmp/mg/a.txt 和 b.txt，再用 write_file 把兩個數字的和寫進 /tmp/mg/c.txt。
@@ -78,7 +80,7 @@ rm -rf /tmp/mg
 ## 第 3 輪 — m-Gemini（接 Claude 的工具紀錄）
 
 ```
-/model 3
+/providers 3
 ```
 ```
 用 read_file 讀 /tmp/mg/c.txt，核對它是不是 a 加 b。再算 c 的平方除以 17 的餘數，寫出過程。
@@ -103,7 +105,7 @@ rm -rf /tmp/mg
 ## 第 5 輪 — m-GPT（純推理，讀 Gemini 的紀錄）
 
 ```
-/model 2
+/providers 2
 ```
 ```
 這一輪不要用工具。憑前面的對話告訴我：暗號、c、d，還有第 3 輪算出的餘數。
@@ -116,7 +118,7 @@ rm -rf /tmp/mg
 ## 第 6 輪 — m-Gemini（工具出錯 + Gemini 問 ask）
 
 ```
-/model 3
+/providers 3
 ```
 ```
 先用 read_file 讀 /tmp/mg/x.txt，不要用 run_command。然後用 ask 工具問我要不要把 a.txt 改成 100，選項是「要」和「不要」。
@@ -129,7 +131,7 @@ rm -rf /tmp/mg
 ## 第 7 輪 — m-Claude（回答 Gemini 的 ask）
 
 ```
-/model 1
+/providers 1
 ```
 
 然後**按「要」按鈕**。
@@ -141,7 +143,7 @@ rm -rf /tmp/mg
 ## 第 8 輪 — m-GPT（問 ask，下一輪交給 Gemini）
 
 ```
-/model 2
+/providers 2
 ```
 ```
 用 ask 工具問我：要不要用 a、b、c 現在的值重算 d，並寫回 /tmp/mg/d.txt？選項是「要」和「不要」。
@@ -154,7 +156,7 @@ rm -rf /tmp/mg
 ## 第 9 輪 — m-Gemini（回答別家的 ask）
 
 ```
-/model 3
+/providers 3
 ```
 
 然後**按「要」按鈕**。
@@ -166,7 +168,7 @@ rm -rf /tmp/mg
 ## 第 10 輪 — m-Claude（總結）
 
 ```
-/model 1
+/providers 1
 ```
 ```
 這一輪不要用工具，憑前面的對話回答：暗號、a、b、c、d 現在各是多少，算 d 除以 7 的餘數，再列出這段對話裡每一輪是做了什麼。

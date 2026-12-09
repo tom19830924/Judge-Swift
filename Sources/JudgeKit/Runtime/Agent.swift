@@ -35,6 +35,9 @@ public actor Agent: TurnHost {
     var thinking: [String: Task<ModelResponse, any Error>] = [:]
     /// 每則收到的訊息都拿一個編號，排隊和丟棄都靠它判斷先後
     var lastID = 0
+    /// 每個聊天室正在等用戶打字回答的指令（例如 `/providers` 新增服務商在等網址和 key）。
+    /// 有的話，用戶打的字交給那個指令，不送給模型；下了任何指令就不再等
+    var awaitingInput: [String: String] = [:]
 
     /// 沒有新動作時，隔這麼久更新一次經過的時間，證明還活著
     public static let statusTick = Duration.seconds(60)
@@ -122,9 +125,17 @@ public actor Agent: TurnHost {
             return
         }
         if let command = incoming.command {
+            // 下了指令就不再等之前那個指令的回答（這個指令自己要的話會再登記一次）
+            awaitingInput[chatID] = nil
             // 指令之後來的文字要排在指令後面，不能併進指令之前的那一批
             inbox.close(chatID: chatID)
             enqueue(chatID: chatID, id: id) { await $0.runCommand(command, chatID: chatID) }
+            return
+        }
+        // 有指令在等用戶回答：這句交給它，不送給模型
+        if awaitingInput[chatID] != nil {
+            inbox.close(chatID: chatID)
+            enqueue(chatID: chatID, id: id) { await $0.runInput(incoming, chatID: chatID) }
             return
         }
         let text = incoming.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,10 +246,21 @@ public actor Agent: TurnHost {
         await CommandRouter.standard.press(press, context: commandContext(chatID: chatID))
     }
 
+    func runInput(_ incoming: IncomingMessage, chatID: String) async {
+        guard let name = awaitingInput[chatID] else { return }
+        await CommandRouter.standard.receive(incoming, from: name, context: commandContext(chatID: chatID))
+    }
+
+    /// 登記或取消「這個聊天室有指令在等用戶打字回答」
+    func expectInput(_ command: String?, chatID: String) {
+        awaitingInput[chatID] = command
+    }
+
     func commandContext(chatID: String) -> CommandContext {
         CommandContext(
             chatID: chatID, conversations: conversations, channel: channel, models: models,
-            typing: typing, menus: menus, settings: settings)
+            typing: typing, menus: menus, settings: settings,
+            expectInput: { [weak self] command in await self?.expectInput(command, chatID: chatID) })
     }
 
     // MARK: - 中止

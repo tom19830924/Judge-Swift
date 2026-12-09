@@ -79,13 +79,14 @@ struct LiveSwitchRecordTest {
     func record() async throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().path
-        let secrets = DotEnv.load(from: repo + "/.judge/judge-dev/.env")
+        let agentName = ProcessInfo.processInfo.environment["JUDGE_LIVE_AGENT"] ?? "judge"
+        let secrets = DotEnv.load(from: repo + "/.judge/" + agentName + "/.env")
         let key = try #require(secrets["MIXROUTE_API_KEY"])
         let base = "https://api.mixroute.ai"
         let recorder = Recorder()
         let transport = RecordingTransport(recorder: recorder)
 
-        // 參數跟 judge-dev 的 config.json 一樣
+        // 參數跟之前 judge-dev 的設定一樣
         let claude = AnthropicModel(
             client: AnthropicClient(baseURL: base, apiKey: key, model: "claude-opus-5", transport: transport),
             provider: "mixroute", thinking: true, effort: .high)

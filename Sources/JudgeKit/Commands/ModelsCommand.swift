@@ -64,10 +64,11 @@ struct ModelsCommand: ChatCommand {
     }
 }
 
-/// /models 的選單：選模型 →（名稱看不出 API 時）選 API → 推理開關（只有 anthropic）→ 推理力度。
+/// 選模型的選單：選模型 →（名稱看不出 API 時）選 API → 推理開關（只有 anthropic）→ 推理力度。
 ///
-/// 每一題都有「預設」：不寫進設定檔，交給模型自己決定。跟通訊軟體無關，好測。
-struct ModelsFlow: Sendable {
+/// `/models`、`/init`、`/providers` 新增服務商都用它。每一題都有「預設」：不寫進設定檔，交給模型自己決定。
+/// 按鈕的 data 以 ``prefix`` 開頭，正常模式靠它找回是哪個指令開的選單。跟通訊軟體無關，好測。
+struct ModelsFlow: Sendable, Equatable {
     enum Step: Equatable, Sendable {
         case picking
         case askingAPI(model: String)
@@ -82,7 +83,6 @@ struct ModelsFlow: Sendable {
         case finish(Config.ModelEntry)
     }
 
-    static let prefix = "models:"
     static let apis = ["anthropic", "openai", "gemini"]
     static let defaultChoice = "預設"
 
@@ -97,12 +97,20 @@ struct ModelsFlow: Sendable {
     }
 
     let provider: String
+    /// 按鈕 data 的開頭，例如 `models:`
+    let prefix: String
     var picker: MenuPicker
     var step = Step.picking
 
-    init(provider: String, models: [String], current: String) {
+    /// - Parameters:
+    ///   - provider: 這是哪家服務商的模型清單
+    ///   - models: 服務商列出來的模型
+    ///   - current: 現在用的模型，清單上標 ▶；新的服務商還沒有就給 nil
+    ///   - prefix: 按鈕 data 的開頭
+    init(provider: String, models: [String], current: String?, prefix: String = "models:") {
         self.provider = provider
-        self.picker = MenuPicker(options: models, prefix: Self.prefix, marked: current)
+        self.prefix = prefix
+        self.picker = MenuPicker(options: models, prefix: prefix, marked: current)
     }
 
     /// 處理一次按鈕點擊。不是這一步的按鈕回 nil，什麼都不改
@@ -120,10 +128,10 @@ struct ModelsFlow: Sendable {
             case nil: return nil
             }
         case .askingAPI(let model):
-            guard let api = Self.answer(data, "api"), Self.apis.contains(api) else { return nil }
+            guard let api = answer(data, "api"), Self.apis.contains(api) else { return nil }
             return next(model: model, api: api)
         case .askingThinking(let model, let api):
-            guard let answer = Self.answer(data, "think") else { return nil }
+            guard let answer = answer(data, "think") else { return nil }
             let thinking: Bool? =
                 switch answer {
                 case "on": true
@@ -133,7 +141,7 @@ struct ModelsFlow: Sendable {
             step = .askingEffort(model: model, api: api, thinking: thinking)
             return .render
         case .askingEffort(let model, let api, let thinking):
-            guard let effort = Self.answer(data, "effort") else { return nil }
+            guard let effort = answer(data, "effort") else { return nil }
             var options: Settings = [:]
             if let thinking { options["thinking"] = .bool(thinking) }
             if effort != "default" { options["effort"] = .string(effort) }
@@ -154,12 +162,12 @@ struct ModelsFlow: Sendable {
     }
 
     /// `models:think:on` 這種按鈕的答案
-    static func answer(_ data: String, _ question: String) -> String? {
+    func answer(_ data: String, _ question: String) -> String? {
         let head = prefix + question + ":"
         return data.hasPrefix(head) ? String(data.dropFirst(head.count)) : nil
     }
 
-    static func button(_ label: String, _ question: String, _ value: String) -> MenuButton {
+    func button(_ label: String, _ question: String, _ value: String) -> MenuButton {
         MenuButton(label: label, data: prefix + question + ":" + value)
     }
 
@@ -167,7 +175,7 @@ struct ModelsFlow: Sendable {
         let note = "\n「\(Self.defaultChoice)」是不寫進設定檔，交給模型自己決定。"
         switch step {
         case .picking:
-            var text = "選擇 \(provider) 要用的模型（▶ 是現在用的）："
+            var text = "選擇 \(provider) 要用的模型" + (picker.marked == nil ? "：" : "（▶ 是現在用的）：")
             if picker.pageCount > 1 { text += "\n第 \(picker.page + 1)/\(picker.pageCount) 頁" }
             return text
         case .askingAPI(let model):
@@ -184,17 +192,17 @@ struct ModelsFlow: Sendable {
         case .picking:
             return picker.rows
         case .askingAPI:
-            return Self.apis.map { [Self.button($0, "api", $0)] }
+            return Self.apis.map { [button($0, "api", $0)] }
         case .askingThinking:
             return [
                 [
-                    Self.button("開", "think", "on"), Self.button("關", "think", "off"),
-                    Self.button(Self.defaultChoice, "think", "default"),
+                    button("開", "think", "on"), button("關", "think", "off"),
+                    button(Self.defaultChoice, "think", "default"),
                 ]
             ]
         case .askingEffort(_, let api, _):
-            return Self.efforts(for: api).map { [Self.button($0, "effort", $0)] }
-                + [[Self.button(Self.defaultChoice, "effort", "default")]]
+            return Self.efforts(for: api).map { [button($0, "effort", $0)] }
+                + [[button(Self.defaultChoice, "effort", "default")]]
         }
     }
 

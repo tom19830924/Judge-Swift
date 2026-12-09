@@ -60,18 +60,37 @@ JUDGE_LIVE=1 swift test --filter LiveSwitchRecordTest              # 錄 model-s
 
 ### 下一步（依序，動手前都先 ask）
 
+用戶 2026-12-09 晚上排定的兩件事（第 3 批的程式寫好、測試通過，但還沒提交、也還沒在 Telegram 實際測過）：
+
+1. **移除服務商**：
+   - 放在 `/providers` 裡（跟「➕ 新增服務商」一樣，清單最下面加一顆按鈕，選要移除哪一家）
+   - 移除後，正在用那家的聊天室改用陣列裡的第一個
+   - 移除的是最後一家時，回到初始化流程（設定模式），用戶要用 `/init` 重新設定。
+     現在設定模式只在啟動時進入，程式跑著的時候要能從正常模式切回設定模式，這段要想怎麼做
+   - 設定模式收到訊息時的回覆改成：「這個代理人還沒設定模型，暫時不能對話。請先用 /init 做初始化設定。」
+     （現在是 `AgentSetup.notReadyReply`：「這個代理人還沒設定模型。打 /init 開始設定。」）
+2. **ChatGPT 訂閱制**：`/init` 和「➕ 新增服務商」現在只能加「網址 + key」的服務商。
+   要能在 Telegram 上加 ChatGPT 訂閱（`auth: chatgpt`，OAuth 裝置碼登入，現在只能手寫設定檔再跑 `judge login`）。
+   它沒有 `/v1/models`，`/models` 也列不出它的模型，模型清單要另外想辦法（例如寫死幾個、或讓用戶輸入）
+
+以下是「一個服務商一個模型」重構的紀錄：
+
 1. **把「一個服務商一個模型」做完**，用戶要分三批、每批都實機測過：
    - 第 1 批（做完、已提交）：設定檔新格式、現在用哪家的規則、`/model` 改名 `/providers`、`/init` 改單選
-   - 第 2 批（做完，用戶在測）：`/models`，列出現在這家的模型（即時問 `/v1/models`），單選後用按鈕問推理設定
+   - 第 2 批（做完、已提交）：`/models`，列出現在這家的模型（即時問 `/v1/models`），單選後用按鈕問推理設定
         （anthropic 問 thinking 開關和 effort；openai、gemini 只問 effort；每題都有「預設」＝不寫），
      存進 config.json、換掉 `ModelSelection` 裡那家的用戶端（`replace`），下一輪生效。
      同時做了「同一個聊天室同時只有一則能選」的通則，設定模式改走 `TelegramChannel`（見「刻意這樣設計的」）
      正常模式的選單是 `Channel.sendMenu`：按鈕 data 以「指令名:」開頭，按下去以 `IncomingMessage.menu`
      交回給開選單的指令（`ChatCommand.press`），不經過模型；選單狀態存在 `MenuStates`
-   - 第 3 批：`/providers` 最下面加「➕ 新增服務商」（走 `/init` 那套流程），`/init` 選完模型也問推理設定
-   - 之後 `LiveCrossTest` 要改寫：它用 `/providers 1`～`5` 在 judge-dev 的五個模型之間切換，新格式下不成立
-   - 待討論：有些模型不能關推理（例如 Opus 5.5），`/models` 選了「關」會在對話時才回 400，
-     要把這種錯誤翻成白話（「這個模型不能關推理，請用 /models 改成開或預設」）
+   - 第 3 批（做完，用戶還沒實機測）：`/providers` 清單最下面「➕ 新增服務商」（`/providers add`），跟 `/init`
+     共用 `InitFlow`；`/init` 和新增服務商選完模型都接著問推理設定（共用 `ModelsFlow`）。
+     新增途中用戶打的網址和 key 不送給模型：指令用 `CommandContext.expectInput` 登記在等回答，
+     `Agent` 把打字交給它（`ChatCommand.receive`），用戶下了任何指令就取消。id 重複時加數字（`mixroute2`）
+   - 「不能關推理」的 400 翻成白話（`TurnRunner.explain`）
+   - `LiveCrossTest` 改寫：不讀設定檔的模型，用代理人 .env 的 mixroute key 自己組出三個模型；
+     代理人資料夾預設 `judge`，`JUDGE_LIVE_AGENT` 可以換。改寫後還沒實際跑過
+   - **移除服務商**：用戶說先不做
 2. Telegram 實機跑一輪（`/providers`、`/resume` 跟著換服務商、重啟接回）。也還沒測過「出錯後換模型、說繼續」。
 3. 從下面「路線圖」挑下一件做。Claude 建議先做「可靠性」裡的小改進，最推薦「合併的用戶訊息之間加分隔」；
    用戶還沒決定。

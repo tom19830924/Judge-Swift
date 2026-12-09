@@ -151,6 +151,19 @@ public actor ModelSelection {
             options: options, secretKeys: catalog.secretKeys, loginRequired: catalog.loginRequired)
     }
 
+    /// 加一家服務商（`/providers` 新增的），排在最後面。原本每個聊天室選的位置不受影響
+    public func add(_ option: ModelOption) {
+        catalog = ModelCatalog(
+            options: catalog.options + [option], secretKeys: catalog.secretKeys,
+            loginRequired: catalog.loginRequired)
+    }
+
+    /// 這個聊天室換到某家服務商。清單裡沒有就什麼都不改
+    public func select(provider: String, chatID: String) {
+        guard let index = catalog.options.firstIndex(where: { $0.provider == provider }) else { return }
+        chosen[chatID] = index
+    }
+
     /// 照這段對話最後一則模型回覆的服務商切過去。沒有回覆、或那家已經不在設定檔裡，就用第一個
     public func follow(_ history: [Message], chatID: String) {
         let provider = history.last { $0.role == .assistant && $0.provider != nil }?.provider

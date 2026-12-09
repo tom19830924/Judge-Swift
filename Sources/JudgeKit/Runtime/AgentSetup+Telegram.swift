@@ -76,16 +76,7 @@ extension AgentSetup {
         var config = config
         config.providers = [result.provider]
         try config.save(to: paths.config)
-
-        let existing = (try? String(contentsOfFile: paths.env, encoding: .utf8)) ?? ""
-        var lines = existing.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        lines.removeAll { $0.hasPrefix(result.keyName + "=") }
-        lines.append("\(result.keyName)=\(result.key)")
-        let content = Data((lines.joined(separator: "\n") + "\n").utf8)
-        guard
-            FileManager.default.createFile(
-                atPath: paths.env, contents: content, attributes: [.posixPermissions: 0o600])
-        else { throw RuntimeError.message("寫不進 \(paths.env)") }
+        try AgentSettings.writeSecret(name: result.keyName, value: result.key, to: paths.env)
     }
 
     /// 用 OpenAI 格式的 `GET /v1/models` 問這個服務商有哪些模型，只拿模型名稱
@@ -141,23 +132,34 @@ struct InitResult: Equatable {
 ///
 /// 一次處理一則訊息，狀態留在 ``step``。選模型和選 API 在同一則選單訊息裡原地改寫。
 /// 設定完回傳 ``InitResult``，寫檔交給呼叫端。
-struct InitFlow {
-    enum Step: Equatable {
+struct InitFlow: Sendable {
+    enum Step: Equatable, Sendable {
         case idle
         case askingURL
         case askingKey(url: String)
-        case choosing(url: String, key: String, picker: MenuPicker)
-        case askingAPI(url: String, key: String, model: String)
+        /// 選模型、選 API、問推理設定，都交給 ``ModelsFlow``
+        case choosing(url: String, key: String, flow: ModelsFlow)
     }
 
     var step = Step.idle
-    /// 選模型那則選單。選 API 也改寫同一則
+    /// 選模型那則選單，之後的問題都改寫同一則
     var menu: MenuMessage?
     var fetchModels: @Sendable (_ baseURL: String, _ key: String) async throws -> [String]
+    /// 按鈕 data 的開頭。設定模式是 `init:`；正常模式新增服務商要以指令名開頭（`providers:add:`）
+    var prefix = "init:"
+    /// 重新開始要打的指令，給用戶看的提示用
+    var restart = "/init"
+    /// 開始時的第一句
+    var askURL = InitFlow.defaultAskURL
 
-    static let prefix = "init:"
-    static let apis = ["anthropic", "openai", "gemini"]
-    static let askURL = "開始設定模型。\n先輸入服務商的網址，例如 https://api.mixroute.ai"
+    static let defaultAskURL = "開始設定模型。\n先輸入服務商的網址，例如 https://api.mixroute.ai"
+
+    /// 從問網址開始（`/init` 或新增服務商）
+    mutating func begin(chatID: String, channel: any Channel) async {
+        step = .askingURL
+        menu = nil
+        await say(askURL, to: chatID, channel)
+    }
 
     /// 處理一則訊息（白名單已經由 `TelegramChannel` 過濾過）。設定完成時回傳結果
     mutating func handle(_ incoming: IncomingMessage, channel: any Channel) async -> InitResult? {
@@ -167,24 +169,20 @@ struct InitFlow {
         }
         // 選單開著時打字或下指令：選單的按鈕 `TelegramChannel` 已經收掉了，這裡只要讓流程回到起點
         let menuWasOpen: Bool
-        switch step {
-        case .choosing, .askingAPI: menuWasOpen = true
-        default: menuWasOpen = false
-        }
+        if case .choosing = step { menuWasOpen = true } else { menuWasOpen = false }
         if menuWasOpen { menu = nil }
         // 隨時都可以重來
-        if incoming.command?.name == "init" {
-            step = .askingURL
-            await say(Self.askURL, to: chatID, channel)
+        if incoming.command.map({ "/" + $0.name }) == restart {
+            await begin(chatID: chatID, channel: channel)
             return nil
         }
         if menuWasOpen {
             step = .idle
-            await say("已取消設定。打 /init 重新開始。", to: chatID, channel)
+            await say("已取消設定。打 \(restart) 重新開始。", to: chatID, channel)
             return nil
         }
         switch step {
-        case .idle, .choosing, .askingAPI:
+        case .idle, .choosing:
             await say(AgentSetup.notReadyReply, to: chatID, channel)
         case .askingURL:
             guard let url = Self.normalizedURL(incoming.text) else {
@@ -215,10 +213,10 @@ struct InitFlow {
                 await say("\(url) 沒有列出任何模型。請重新輸入網址。", to: chatID, channel)
                 return
             }
-            let picker = MenuPicker(options: models, prefix: Self.prefix)
-            menu = try? await channel.sendMenu(
-                chatID: chatID, text: Self.choosingText(picker), rows: picker.rows)
-            step = .choosing(url: url, key: key, picker: picker)
+            let flow = ModelsFlow(
+                provider: Self.providerID(from: url), models: models, current: nil, prefix: prefix)
+            menu = try? await channel.sendMenu(chatID: chatID, text: flow.text, rows: flow.rows)
+            step = .choosing(url: url, key: key, flow: flow)
         } catch {
             if case HTTPError.status(let code, _) = error, code == 401 || code == 403 {
                 await say("這個 key 不能用（HTTP \(code)）。請重新輸入 API key。", to: chatID, channel)
@@ -231,63 +229,30 @@ struct InitFlow {
 
     /// 按下選單上的按鈕。只認目前那則選單（`TelegramChannel` 也擋過一次）
     mutating func pressed(_ press: MenuPress, chatID: String, channel: any Channel) async -> InitResult? {
-        guard let menu, menu.id == press.messageID else { return nil }
-        switch step {
-        case .choosing(let url, let key, var picker):
-            switch picker.handle(press.data) {
-            case .paged:
-                step = .choosing(url: url, key: key, picker: picker)
-                await menu.update(Self.choosingText(picker), picker.rows)
-            case .chosen(let model):
-                guard let api = Config.ModelEntry.guessAPI(for: model) else {
-                    step = .askingAPI(url: url, key: key, model: model)
-                    await menu.update(Self.apiQuestion(model), Self.apis.map { [Self.apiButton($0)] })
-                    return nil
-                }
-                await menu.update("已選擇：\(model)", [])
-                return finish(url: url, key: key, model: model, api: api, chatID: chatID)
-            case nil:
-                break
-            }
-        case .askingAPI(let url, let key, let model):
-            let head = Self.prefix + "api:"
-            let api = String(press.data.dropFirst(head.count))
-            guard press.data.hasPrefix(head), Self.apis.contains(api) else { return nil }
-            await menu.update("已選擇：\(model)（\(api)）", [])
-            return finish(url: url, key: key, model: model, api: api, chatID: chatID)
-        default:
+        guard let menu, menu.id == press.messageID, case .choosing(let url, let key, var flow) = step else {
+            return nil
+        }
+        switch flow.handle(press.data) {
+        case .render:
+            step = .choosing(url: url, key: key, flow: flow)
+            await menu.update(flow.text, flow.rows)
+        case .finish(let entry):
+            await menu.update("已選擇：\(entry.model)（\(ModelsFlow.describe(entry))）", [])
+            step = .idle
+            self.menu = nil
+            let id = flow.provider
+            return InitResult(
+                provider: Config.Provider(id: id, baseURL: url, model: entry),
+                keyName: ModelCatalog.keyName(for: id), key: key, chatID: chatID)
+        case nil:
             break
         }
         return nil
     }
 
-    /// 都問完了：組出設定結果，回到還沒開始的狀態
-    mutating func finish(url: String, key: String, model: String, api: String, chatID: String) -> InitResult {
-        step = .idle
-        menu = nil
-        let id = Self.providerID(from: url)
-        return InitResult(
-            provider: Config.Provider(id: id, baseURL: url, model: Config.ModelEntry(model: model, api: api)),
-            keyName: ModelCatalog.keyName(for: id), key: key, chatID: chatID)
-    }
-
     /// 送一則訊息。送不出去（網路問題）也照樣往下走
     func say(_ text: String, to chatID: String, _ channel: any Channel) async {
         try? await channel.send(chatID: chatID, text: text)
-    }
-
-    static func apiButton(_ api: String) -> MenuButton {
-        MenuButton(label: api, data: prefix + "api:" + api)
-    }
-
-    static func apiQuestion(_ model: String) -> String {
-        "「\(model)」從名稱看不出要用哪種 API，請選一個："
-    }
-
-    static func choosingText(_ picker: MenuPicker) -> String {
-        var text = "選擇要用的模型："
-        if picker.pageCount > 1 { text += "\n第 \(picker.page + 1)/\(picker.pageCount) 頁" }
-        return text
     }
 
     /// 整理用戶輸入的網址：要是 http(s)，去掉結尾的 `/` 和 `/v1`（呼叫時轉接器會自己加）

@@ -52,6 +52,15 @@ struct TurnRunner: Sendable {
         "[系統備註] 上一輪處理時出錯（\(failureKind(error))），沒有做完。"
     }
 
+    /// 給用戶看的錯誤說明。看得出原因、而且用戶自己改得掉的，講成白話和怎麼改；其他照原文
+    static func explain(_ error: any Error) -> String {
+        // 有些模型（例如 Opus 5.5）不能關推理，/models 選了「關」要到對話時才會被拒絕
+        if case HTTPError.status(400, let body) = error, body.contains("thinking.type.disabled") {
+            return "這個模型不能關推理。用 /models 重新選這個模型，推理選「開」或「預設」。（HTTP 400）"
+        }
+        return error.readableMessage
+    }
+
     /// 錯誤的種類，例如「HTTP 500」。不放回應本文：那段很長，對模型也沒用
     static func failureKind(_ error: any Error) -> String {
         switch error {
@@ -121,7 +130,7 @@ struct TurnRunner: Sendable {
             // 「出錯了」只有用戶看得到，模型也要知道：否則下一輪它看到的是一則沒有回覆的用戶訊息，
             // 會跟下一則併在一起讀，分不出上一件事其實沒做完。只寫事實，接下來怎麼做交給模型判斷
             try? await conversations.append(.user(Self.failedNote(error)), chatID: chatID)
-            try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
+            try? await channel.send(chatID: chatID, text: "出錯了：\(Self.explain(error))")
         }
     }
 

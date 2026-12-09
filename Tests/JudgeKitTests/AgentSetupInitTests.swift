@@ -46,7 +46,10 @@ struct AgentSetupInitTests {
         let menu = try #require(await channel.menus.first?.last)
         #expect(menu.rows.map { $0.map(\.label) } == [["claude-opus-5"], ["gemini-4"], ["gpt-6"]])
 
-        let done = try #require(await run(&flow, [pressed("init:c2")], channel))
+        // 選了模型之後接著問推理力度（GPT 只問力度），同一則選單
+        #expect(await run(&flow, [pressed("init:c2")], channel) == nil)
+        #expect(await channel.menus.first?.last?.text.contains("推理力度") == true)
+        let done = try #require(await run(&flow, [pressed("init:effort:default")], channel))
         #expect(done.provider.id == "mixroute")
         #expect(done.provider.baseURL == "https://api.mixroute.ai")
         #expect(done.provider.model == Config.ModelEntry(model: "gpt-6", api: "openai"))
@@ -56,7 +59,7 @@ struct AgentSetupInitTests {
         #expect(done.summary.contains("模型：gpt-6"))
         // 選定後同一則選單改成結果、收掉按鈕
         let last = try #require(await channel.menus.first?.last)
-        #expect(last.text == "已選擇：gpt-6")
+        #expect(last.text == "已選擇：gpt-6（力度：預設）")
         #expect(last.rows.isEmpty)
         #expect(flow.step == .idle)
     }
@@ -85,8 +88,11 @@ struct AgentSetupInitTests {
             question.rows.map { $0.map(\.data) } == [
                 ["init:api:anthropic"], ["init:api:openai"], ["init:api:gemini"],
             ])
-        let result = await run(&flow, [pressed("init:api:gemini")], channel)
-        #expect(result?.provider.model == Config.ModelEntry(model: "mystery", api: "gemini"))
+        _ = await run(&flow, [pressed("init:api:gemini")], channel)
+        let result = await run(&flow, [pressed("init:effort:high")], channel)
+        #expect(
+            result?.provider.model
+                == Config.ModelEntry(model: "mystery", api: "gemini", options: ["effort": "high"]))
         #expect(await channel.menus.count == 1, "選 API 也是改寫同一則")
     }
 
@@ -134,7 +140,7 @@ struct AgentSetupInitTests {
         let channel = FakeChannel()
         _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k"), typed("/init")], channel)
         #expect(flow.step == .askingURL)
-        #expect(await channel.sentTexts.last == InitFlow.askURL)
+        #expect(await channel.sentTexts.last == InitFlow.defaultAskURL)
     }
 
     @Test("寫檔：config.json 換上 provider，.env 保留 token、加上 key")
@@ -166,6 +172,7 @@ struct AgentSetupInitTests {
     func waitsForSetup() async throws {
         let channel = FakeChannel(incoming: [
             typed("/init"), typed("https://x.ai"), typed("k"), pressed("init:c0"),
+            pressed("init:effort:default"),
         ])
         let session = InitSession(flow: flow(models: ["gpt-6"]))
         let result = try await AgentSetup.waitForSetup(channel: channel, session: session)

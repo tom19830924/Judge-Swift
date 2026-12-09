@@ -14,10 +14,13 @@ protocol ChatCommand: Sendable {
     func run(argument: String, context: CommandContext) async
     /// 按了這個指令開的選單上的按鈕（``MenuButton`` 的 data 以「指令名:」開頭）。沒有選單的指令不用實作
     func press(_ press: MenuPress, context: CommandContext) async
+    /// 收到用戶打字的回答：這個指令用 ``CommandContext/expectInput`` 登記過在等。沒有要等回答的指令不用實作
+    func receive(_ incoming: IncomingMessage, context: CommandContext) async
 }
 
 extension ChatCommand {
     func press(_ press: MenuPress, context: CommandContext) async {}
+    func receive(_ incoming: IncomingMessage, context: CommandContext) async {}
 }
 
 /// 每個聊天室開著的選單的狀態。指令本身沒有狀態，按鈕按下去時從這裡找回當時的選單
@@ -47,6 +50,9 @@ struct CommandContext: Sendable {
     let menus: MenuStates
     /// 讀寫 config.json、建新的用戶端（`/models` 用）。測試和沒有設定檔的場合是 nil
     let settings: AgentSettings?
+    /// 登記這個指令在等用戶打字回答（給指令名），或不再等（給 nil）。登記後用戶打的字交給
+    /// 這個指令的 ``ChatCommand/receive(_:context:)``，不送給模型；用戶下了任何指令就自動取消
+    let expectInput: @Sendable (_ command: String?) async -> Void
 
     /// 回覆用戶。送不出去也沒有別的地方可以報，所以不丟錯。
     func reply(_ text: String, buttons: [ChoiceButton] = []) async {
@@ -81,6 +87,11 @@ struct CommandRouter: Sendable {
             return
         }
         await command.run(argument: invocation.argument, context: context)
+    }
+
+    /// 用戶打字回答等著的指令
+    func receive(_ incoming: IncomingMessage, from name: String, context: CommandContext) async {
+        await commands.first { $0.spec.name == name }?.receive(incoming, context: context)
     }
 
     /// 按了選單按鈕：照 data 開頭的指令名交給開這份選單的指令。找不到就不理

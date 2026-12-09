@@ -5,14 +5,18 @@ import Testing
 
 @testable import JudgeKit
 
-/// 實機的跨模型接力測試：用 judge-dev 的真設定和真模型、假的 Telegram，跑 docs/tg-live-test.md 的 10 輪。
+/// 實機的跨模型接力測試：用真的模型、假的 Telegram，跑 docs/tg-live-test.md 的 10 輪。
 ///
 /// 會打真的 API、花真的錢，所以只有設了 JUDGE_LIVE=1 才跑，平常的 `swift test` 會跳過：
 ///
 ///     JUDGE_LIVE=1 swift test --filter LiveCrossTest
 ///     JUDGE_LIVE=1 JUDGE_LIVE_RUNS=3 swift test --filter LiveCrossTest   # 連跑 3 次
+///     JUDGE_LIVE=1 JUDGE_LIVE_AGENT=judge-dev swift test --filter LiveCrossTest   # 用別的代理人資料夾
 ///
-/// 每次開頭會清掉 /tmp/mg、打 /new 開一段新對話，對話寫進 judge-dev 的 judge.db（chat_id 是 `live-test`），
+/// 設定檔一個服務商只記一個模型，所以這裡不讀 config.json 的模型：用代理人 .env 裡的 MIXROUTE_API_KEY，
+/// 自己組出 mixroute 的三個模型（Claude、GPT、Gemini），`/providers 1`～`3` 就是在三個模型之間換。
+///
+/// 每次開頭會清掉 /tmp/mg、打 /new 開一段新對話，對話寫進代理人的 judge.db（chat_id 是 `live-test`），
 /// 每輪的回覆和 log 印在終端機，跑完核對檔案內容。
 /// 某一輪回「出錯了」就重送同一段話，最多 5 次，跟用戶在 Telegram 上手動重試一樣。
 @Suite("LiveCrossTest")
@@ -86,19 +90,27 @@ struct LiveCrossTest {
     func run() async throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().path
-        let dir = repo + "/.judge/judge-dev"
+        let agentName = ProcessInfo.processInfo.environment["JUDGE_LIVE_AGENT"] ?? "judge"
+        let dir = repo + "/.judge/" + agentName
         let secrets = DotEnv.load(from: dir + "/.env")
-        let config = try Config.load(from: dir + "/config.json")
+        // 三個都是 mixroute：清單裡同一家出現三次，用 /providers 的號碼在三個模型之間換
+        let models: [Config.ModelEntry] = [
+            .init(model: "claude-opus-5", api: "anthropic", options: ["thinking": true, "effort": "high"]),
+            .init(model: "gpt-6.1-sol", api: "openai", options: ["effort": "high"]),
+            .init(model: "gemini-4-argon", api: "gemini"),
+        ]
         let catalog = try ModelCatalog.build(
-            providers: config.providers, secrets: secrets, authDirectory: dir,
-            loginCommand: { "judge login judge-dev --provider \($0)" })
+            providers: models.map {
+                Config.Provider(id: "mixroute", baseURL: "https://api.mixroute.ai", model: $0)
+            },
+            secrets: secrets)
         let store = try await SessionStore(path: dir + "/judge.db", logger: .standard)
         let channel = FakeChannel()
         let agent = Agent(
             models: ModelSelection(catalog: catalog), channel: channel, store: store,
             tools: DefaultTools.all(
                 workdir: repo, secretKeys: catalog.secretKeys, registry: ShellProcessRegistry()),
-            maxSteps: config.steps, logger: .standard
+            maxSteps: Config.defaultMaxSteps, logger: .standard
         ) { SystemPrompt(identityPath: dir + "/IDENTITY.md", channelName: "Telegram").text }
 
         let chat = "live-test"

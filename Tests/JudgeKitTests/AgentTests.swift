@@ -78,6 +78,13 @@ struct AgentTests {
                 == [Message(role: .user, content: [.text("A"), .text(note), .text("B")])])
     }
 
+    @Test("模型不能關推理時講白話、告訴用戶怎麼改；其他錯誤照原文")
+    func explainsThinkingError() {
+        let body = #"{"error":{"message":"\"thinking.type.disabled\" is not supported for this model."}}"#
+        #expect(TurnRunner.explain(HTTPError.status(code: 400, body: body)).contains("這個模型不能關推理"))
+        #expect(TurnRunner.explain(HTTPError.status(code: 500, body: "x")) == "HTTP 500：x")
+    }
+
     @Test("出錯的備註只寫錯誤種類，不放整段回應本文")
     func failedNoteKind() {
         let note = TurnRunner.failedNote(HTTPError.status(code: 500, body: "{\"error\": \"很長的內容\"}"))
