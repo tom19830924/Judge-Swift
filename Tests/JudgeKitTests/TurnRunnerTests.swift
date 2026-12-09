@@ -152,8 +152,9 @@ struct TurnRunnerTests {
         await send(agent, "A")
         #expect(await channel.sentTexts[0].contains("炸了"))
 
-        // 工具呼叫和它的結果都還在，用戶的新訊息併進最後那則用戶訊息
+        // 工具呼叫和它的結果都還在，後面接出錯的備註，用戶的新訊息併進最後那則用戶訊息
         await send(agent, "B")
+        let note = TurnRunner.failedNote(RuntimeError.message("炸了"))
         #expect(
             await model.requests[2].messages.untagged == [
                 .user("A"),
@@ -161,7 +162,7 @@ struct TurnRunnerTests {
                 Message(
                     role: .user,
                     content: [
-                        .toolResult(ToolResult(callID: "call-1", content: "做好了")), .text("B"),
+                        .toolResult(ToolResult(callID: "call-1", content: "做好了")), .text(note), .text("B"),
                     ]),
             ])
     }

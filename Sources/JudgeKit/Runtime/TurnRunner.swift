@@ -1,5 +1,6 @@
 import Foundation
 import Foundry
+import HTTPKit
 
 /// 一輪推論要 ``Agent`` 配合的兩件事。
 ///
@@ -45,6 +46,24 @@ struct TurnRunner: Sendable {
         "[系統備註] 上一輪處理被用戶按停止中止，沒有做完。除非用戶要求，不要接著做；"
         + "也不要回應或複述這則備註，直接處理用戶接下來的訊息。"
 
+    /// 出錯後寫進上下文的系統備註。只說發生了什麼，不叫模型補做：
+    /// 用戶可能重送同一件事，也可能已經改問別的，交給接手的模型判斷。
+    static func failedNote(_ error: any Error) -> String {
+        "[系統備註] 上一輪處理時出錯（\(failureKind(error))），沒有做完。"
+    }
+
+    /// 錯誤的種類，例如「HTTP 500」。不放回應本文：那段很長，對模型也沒用
+    static func failureKind(_ error: any Error) -> String {
+        switch error {
+        case HTTPError.status(let code, _): return "HTTP \(code)"
+        case HTTPError.transport: return "連線失敗"
+        case HTTPError.decoding: return "回應格式錯誤"
+        case ModelError.contextTooLong: return "對話超過模型的上下文上限"
+        case ModelError.invalidResponse: return "模型回應格式錯誤"
+        default: return String(error.readableMessage.prefix(80))
+        }
+    }
+
     init(
         models: ModelSelection, channel: any Channel, conversations: Conversations, tools: [any Tool],
         systemPrompt: @escaping @Sendable () -> String, maxSteps: Int, typing: TypingIndicator,
@@ -76,12 +95,10 @@ struct TurnRunner: Sendable {
         await status.start()
         turnLog.start()
         do {
-            try await conversations.startIfNeeded(chatID: chatID, firstText: texts.first ?? "")
-            // 連續的用戶訊息在上下文裡會併成一則（``Conversations/append(_:chatID:usage:)``）
-            for text in texts { try await conversations.append(.user(text), chatID: chatID) }
             let model = await models.current(chatID: chatID).client
             let outcome = try await runSteps(
-                chatID: chatID, model: model, log: turnLog, status: status, stats: &stats, host: host)
+                texts: texts, chatID: chatID, model: model, log: turnLog, status: status, stats: &stats,
+                host: host)
             await status.finish(outcome)
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started, newTokens: stats.newTokens)
@@ -101,25 +118,40 @@ struct TurnRunner: Sendable {
             turnLog.finish(
                 steps: stats.steps, elapsed: ContinuousClock.now - started,
                 error: error.readableMessage)
+            // 「出錯了」只有用戶看得到，模型也要知道：否則下一輪它看到的是一則沒有回覆的用戶訊息，
+            // 會跟下一則併在一起讀，分不出上一件事其實沒做完。只寫事實，接下來怎麼做交給模型判斷
+            try? await conversations.append(.user(Self.failedNote(error)), chatID: chatID)
             try? await channel.send(chatID: chatID, text: "出錯了：\(error.readableMessage)")
         }
     }
 
-    /// 問模型，模型要用工具就執行再問，直到它給出最終回覆。
+    /// 寫入用戶的訊息，再問模型，模型要用工具就執行再問，直到它給出最終回覆。
+    /// 對話紀錄的寫入和每一步的 log 都在這裡；一輪的開始、結束和出錯由 ``run`` 處理。
     /// 回傳怎麼收尾的，狀態訊息才能把「做完了」和「步數用完了」分開講。
     func runSteps(
-        chatID: String, model: any ModelClient, log: TurnLog, status: TurnStatus, stats: inout TurnStats,
-        host: some TurnHost,
+        texts: [String], chatID: String, model: any ModelClient, log: TurnLog, status: TurnStatus,
+        stats: inout TurnStats, host: some TurnHost,
     ) async throws -> TurnStatus.Outcome {
+        try await conversations.startIfNeeded(chatID: chatID, firstText: texts.first ?? "")
+
+        // 還沒寫進對話的用戶訊息：一開始是這一輪的訊息，之後每一步再加上中途插進來的
+        var incoming = texts
         for step in 1...max(maxSteps, 1) {
+            // 中途插進來的訊息在每一步送出之前併進來，不用等這一輪做完。
+            // 放在一步的開頭是因為此刻上下文一定是完整的：上一步的工具結果已經寫回去了，
+            // 不會把用戶的話插在半截的工具呼叫中間（那樣 API 會拒絕）。
+            // 不能放在一步的結尾：最後一步拿走的話，沒有下一步可以寫，訊息就不見了。
+            let waiting = await host.takeWaiting(chatID: chatID)
+            if !waiting.isEmpty { logger.log(tag: chatID, "把 \(waiting.count) 則新訊息併進這一輪") }
+            // 連續的用戶訊息在上下文裡會併成一則（``Conversations/append(_:chatID:)``）
+            for text in incoming + waiting { try await conversations.append(.user(text), chatID: chatID) }
+            incoming = []
+
             // 中止要在這裡自己認出來，不能指望下面那兩個呼叫替我們發現：
             // 工具把「被取消」當成一次失敗的呼叫回報給模型，不會往上丟；
             // 模型那側會不會察覺取消，則要看各家實作。
+            // 喊停時佇列裡的訊息已經被丟掉，上面拿不到，所以先寫再檢查不會多寫。
             try Task.checkCancellation()
-            // 工具執行期間傳來的訊息，在下一次請求之前併進來，不用等這一輪做完。
-            // 放在這裡是因為此刻上下文一定是完整的：上一步的工具結果已經寫回去了，
-            // 不會把用戶的話插在半截的工具呼叫中間（那樣 API 會拒絕）。
-            if step > 1 { try await takeWaiting(chatID: chatID, host: host) }
             let history = await conversations.history(chatID: chatID)
             log.request(step: step, historyCount: history.count)
             // 實測真正久的是等模型回應，所以每步送出請求時就更新
@@ -136,19 +168,24 @@ struct TurnRunner: Sendable {
             }
             let calls = response.toolCalls
             stats.record(response.usage)
-            log.response(step: step, elapsed: ContinuousClock.now - started, usage: response.usage)
+            // 耗時在收到回應時就量，不含後面寫 db 的時間
+            let elapsed = ContinuousClock.now - started
+
+            let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            // 沒工具可跑也沒話可說的回覆不留進對話，否則下一輪會送出空訊息被 API 拒絕
+            let isEmpty = calls.isEmpty && reply.isEmpty
+            if !isEmpty { try await conversations.append(response.message(from: model), chatID: chatID) }
+            // 跟寫入有關的 log 一律在寫完 db 之後才印：看到這幾行，就代表這一步的回覆已經存好了。
+            // 空回覆沒寫 db 也照樣記，才看得到模型這一步回了什麼
+            log.response(step: step, elapsed: elapsed, usage: response.usage)
             for block in response.content {
                 if case .reasoning(let reasoning) = block { log.reasoning(reasoning.text) }
             }
-
-            let reply = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !calls.isEmpty || !reply.isEmpty else {
-                // 沒工具可跑也沒話可說。這種內容不留進對話，否則下一輪會送出空訊息被 API 拒絕
+            guard !isEmpty else {
                 try await channel.send(
                     chatID: chatID, text: "（模型沒有回覆內容，停止原因：\(response.rawStopReason ?? "未知")）")
                 return .done
             }
-            try await conversations.append(response.message(from: model), chatID: chatID)
 
             guard !calls.isEmpty else {
                 // 講完話、沒有要用工具，這一輪就結束
@@ -182,14 +219,6 @@ struct TurnRunner: Sendable {
             chatID: chatID, text: "已達單則訊息的步數上限（\(maxSteps)），先停在這裡。",
             buttons: [ChoiceButton(Self.continueWord)])
         return .limited
-    }
-
-    /// 把排隊中的插話併進目前的上下文，不用等這一輪做完
-    func takeWaiting(chatID: String, host: some TurnHost) async throws {
-        let texts = await host.takeWaiting(chatID: chatID)
-        guard !texts.isEmpty else { return }
-        for text in texts { try await conversations.append(.user(text), chatID: chatID) }
-        logger.log(tag: chatID, "把 \(texts.count) 則新訊息併進這一輪")
     }
 
     /// 中止後在上下文留一則系統備註，否則模型下一輪會若無其事接著做

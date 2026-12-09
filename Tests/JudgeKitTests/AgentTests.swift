@@ -1,4 +1,5 @@
 import Foundation
+import HTTPKit
 import JudgeKit
 import TestSupport
 import Testing
@@ -58,7 +59,7 @@ struct AgentTests {
         #expect(await model.requests[1].messages == [.user("B")])
     }
 
-    @Test("模型出錯時告訴用戶，而且不污染歷史")
+    @Test("模型出錯時告訴用戶，並在上下文留下系統備註")
     func reportsModelError() async throws {
         let model = FakeModel(replies: [.failure(RuntimeError.message("炸了")), .text("好")])
         let channel = FakeChannel()
@@ -67,11 +68,20 @@ struct AgentTests {
         await agent.drain()
         #expect(await channel.sentTexts[0].contains("炸了"))
 
-        // 失敗的那輪留在紀錄裡，下一則訊息接得上（連續的用戶訊息併成一則）
+        // 失敗的那輪留在紀錄裡，後面接一則備註，下一個模型才知道 A 沒做完；
+        // 連續的用戶訊息併成一則，備註剛好把 A 和 B 隔開
         await agent.handleMessage(IncomingMessage.typed(chatID: "1", text: "B"))
         await agent.drain()
+        let note = TurnRunner.failedNote(RuntimeError.message("炸了"))
         #expect(
-            await model.requests[1].messages == [Message(role: .user, content: [.text("A"), .text("B")])])
+            await model.requests[1].messages
+                == [Message(role: .user, content: [.text("A"), .text(note), .text("B")])])
+    }
+
+    @Test("出錯的備註只寫錯誤種類，不放整段回應本文")
+    func failedNoteKind() {
+        let note = TurnRunner.failedNote(HTTPError.status(code: 500, body: "{\"error\": \"很長的內容\"}"))
+        #expect(note == "[系統備註] 上一輪處理時出錯（HTTP 500），沒有做完。")
     }
 
     @Test("模型回空字串時說明原因，不送空訊息")
