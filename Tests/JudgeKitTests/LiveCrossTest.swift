@@ -26,16 +26,55 @@ struct LiveCrossTest {
 
     // 模型編號照 judge-dev 的 config.json：1 = mixroute Claude、2 = mixroute GPT、3 = mixroute Gemini
     static let rounds: [Round] = [
-        Round(number: 1, model: 3, text: "暗號是「紅狐73」，請記住，不要寫進任何檔案。接著用 write_file 工具在 /tmp/mg/ 裡逐一建立兩個檔：a.txt 內容是 12，b.txt 內容是 34（write_file 會自動建立資料夾，不要用 run_command）。一次只建一個檔，建好一個再建下一個。"),
-        Round(number: 2, model: 1, text: "請在同一步裡同時呼叫兩次 read_file，讀 /tmp/mg/a.txt 和 b.txt，再用 write_file 把兩個數字的和寫進 /tmp/mg/c.txt。"),
-        Round(number: 3, model: 3, text: "用 read_file 讀 /tmp/mg/c.txt，核對它是不是 a 加 b。再算 c 的平方除以 17 的餘數，寫出過程。"),
-        Round(number: 4, model: nil, text: "請在同一步裡同時呼叫三次 read_file，讀 /tmp/mg/a.txt、b.txt、c.txt，不要用 run_command。再用 write_file 把三個數字的和寫進 /tmp/mg/d.txt。"),
+        Round(
+            number: 1, model: 3,
+            text:
+                "暗號是「紅狐73」，請記住，不要寫進任何檔案。"
+                + "接著用 write_file 工具在 /tmp/mg/ 裡逐一建立兩個檔："
+                + "a.txt 內容是 12，"
+                + "b.txt 內容是 34（write_file 會自動建立資料夾，"
+                + "不要用 run_command）。一次只建一個檔，"
+                + "建好一個再建下一個。"),
+        Round(
+            number: 2, model: 1,
+            text:
+                "請在同一步裡同時呼叫兩次 read_file，"
+                + "讀 /tmp/mg/a.txt 和 b.txt，"
+                + "再用 write_file 把兩個數字的和寫進 /tmp/mg/c.txt。"),
+        Round(
+            number: 3, model: 3,
+            text:
+                "用 read_file 讀 /tmp/mg/c.txt，"
+                + "核對它是不是 a 加 b。再算 c 的平方除以 17 的餘數，"
+                + "寫出過程。"),
+        Round(
+            number: 4, model: nil,
+            text:
+                "請在同一步裡同時呼叫三次 read_file，"
+                + "讀 /tmp/mg/a.txt、b.txt、c.txt，"
+                + "不要用 run_command。"
+                + "再用 write_file 把三個數字的和寫進 /tmp/mg/d.txt。"),
         Round(number: 5, model: 2, text: "這一輪不要用工具。憑前面的對話告訴我：暗號、c、d，還有第 3 輪算出的餘數。"),
-        Round(number: 6, model: 3, text: "先用 read_file 讀 /tmp/mg/x.txt，不要用 run_command。然後用 ask 工具問我要不要把 a.txt 改成 100，選項是「要」和「不要」。"),
+        Round(
+            number: 6, model: 3,
+            text:
+                "先用 read_file 讀 /tmp/mg/x.txt，"
+                + "不要用 run_command。"
+                + "然後用 ask 工具問我要不要把 a.txt 改成 100，"
+                + "選項是「要」和「不要」。"),
         Round(number: 7, model: 1, text: "要"),
-        Round(number: 8, model: 2, text: "用 ask 工具問我：要不要用 a、b、c 現在的值重算 d，並寫回 /tmp/mg/d.txt？選項是「要」和「不要」。"),
+        Round(
+            number: 8, model: 2,
+            text:
+                "用 ask 工具問我：要不要用 a、b、c 現在的值重算 d，"
+                + "並寫回 /tmp/mg/d.txt？選項是「要」和「不要」。"),
         Round(number: 9, model: 3, text: "要"),
-        Round(number: 10, model: 1, text: "這一輪不要用工具，憑前面的對話回答：暗號、a、b、c、d 現在各是多少，算 d 除以 7 的餘數，再列出這段對話裡每一輪是做了什麼。"),
+        Round(
+            number: 10, model: 1,
+            text:
+                "這一輪不要用工具，憑前面的對話回答："
+                + "暗號、a、b、c、d 現在各是多少，算 d 除以 7 的餘數，"
+                + "再列出這段對話裡每一輪是做了什麼。"),
     ]
 
     /// 跑完應該有的檔案內容
@@ -99,8 +138,8 @@ struct LiveCrossTest {
             }
 
             let files = Self.expectedFiles.keys.sorted().map { name -> String in
-                let actual = (try? String(contentsOfFile: Self.folder + "/" + name, encoding: .utf8))?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "（沒有）"
+                let content = try? String(contentsOfFile: Self.folder + "/" + name, encoding: .utf8)
+                let actual = content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "（沒有）"
                 let mark = actual == Self.expectedFiles[name] ? "✓" : "✗ 應該是 \(Self.expectedFiles[name]!)"
                 return "\(name)=\(actual) \(mark)"
             }

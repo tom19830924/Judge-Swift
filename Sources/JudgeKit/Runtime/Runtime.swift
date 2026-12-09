@@ -4,8 +4,8 @@ import OpenAIKit
 
 /// 命令列要做的事。照命令列工具的慣例，動作在前、對象在後，選項用 `-` 開頭。
 public enum CommandLineAction: Sendable, Equatable {
-    /// `judge run <代理人>`
-    case run(agent: String)
+    /// `judge run [代理人]`。沒寫名稱是 nil，啟動時再看資料夾裡有幾個代理人（``Runtime/defaultAgent(cwd:)``）
+    case run(agent: String?)
     /// `judge login <代理人> [--provider <id>]`：用 ChatGPT 帳號登入
     case login(agent: String, provider: String?)
     /// `judge help`、`judge -h`、`judge --help`
@@ -43,7 +43,7 @@ public enum Runtime {
         case .help:
             output(usage(cwd: cwd))
         case .run(let agent):
-            try await run(agent: agent, cwd: cwd, logger: logger)
+            try await run(agent: agent ?? defaultAgent(cwd: cwd), cwd: cwd, logger: logger)
         case .login(let agent, let provider):
             try await login(agent: agent, provider: provider, cwd: cwd, output: output)
         }
@@ -61,10 +61,9 @@ public enum Runtime {
             try requireNoExtra(rest, cwd: cwd)
             return .help
         case "run":
-            guard let agent = rest.first, !agent.hasPrefix("-") else {
-                throw RuntimeError.message("run 後面要接代理人名稱\n\n\(usage(cwd: cwd))")
-            }
-            try requireNoExtra(Array(rest.dropFirst()), cwd: cwd)
+            // 名稱可以省略；選項開頭的不算名稱，交給下面當成多打的參數報錯
+            let agent = rest.first.flatMap { $0.hasPrefix("-") ? nil : $0 }
+            try requireNoExtra(agent == nil ? rest : Array(rest.dropFirst()), cwd: cwd)
             return .run(agent: agent)
         case "login":
             guard let agent = rest.first, !agent.hasPrefix("-") else {
@@ -98,12 +97,37 @@ public enum Runtime {
     public static func usage(cwd: String) -> String {
         let lines = """
             用法：
-              judge run <代理人>                          啟動代理人
+              judge run [代理人]                          啟動代理人（只有一個代理人時可以省略名稱）
               judge login <代理人> [--provider <id>]      用 ChatGPT 帳號登入（auth 是 chatgpt 的 provider）
               judge help                                  顯示這份說明（也可以打 -h 或 --help）
             """
         guard let home = try? AgentPaths.resolveHome(cwd: cwd) else { return lines }
         return lines + "\n\n" + agentsHint(home: home)
+    }
+
+    /// `judge run` 沒寫名稱時要啟動哪一個：資料夾裡剛好一個就用它，好幾個就在終端機讓用戶挑。
+    ///
+    /// 一個都沒有時，之後要改成進入初始化流程（在終端機問 bot token 和代理人名稱）；還沒做，先報錯說明。
+    /// - Parameters:
+    ///   - cwd: 執行位置，底下要有 `.judge`
+    ///   - choose: 讓用戶從清單挑一個（標題、選項），預設是終端機選單；測試換成假的
+    /// - Returns: 要啟動的代理人名稱
+    /// - Throws: ``RuntimeError`` 如果一個代理人都沒有，或用戶沒有選
+    static func defaultAgent(
+        cwd: String,
+        choose: (_ title: String, _ options: [String]) throws -> String = TerminalMenu.choose,
+    ) throws -> String {
+        let agents = (try? AgentPaths.resolveHome(cwd: cwd)).map { AgentPaths.listAgents(home: $0) } ?? []
+        switch agents.count {
+        case 0:
+            throw RuntimeError.message(
+                "這裡還沒有任何代理人：\(cwd)\n"
+                    + "要在 .judge/<代理人名稱>/ 放 config.json 和 .env（見 README），再打 judge run。")
+        case 1:
+            return agents[0]
+        default:
+            return try choose("這裡有好幾個代理人，請選要啟動哪一個：", agents)
+        }
     }
 
     public static func run(

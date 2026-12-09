@@ -105,7 +105,8 @@ struct LiveSwitchRecordTest {
         await agent.drain()
         await agent.handleMessage(
             IncomingMessage(
-                chatID: chat, userID: "1", text: "/model 2", command: CommandInvocation(name: "model", argument: "2")))
+                chatID: chat, userID: "1", text: "/model 2",
+                command: CommandInvocation(name: "model", argument: "2")))
         await agent.drain()
         await agent.handleMessage(
             IncomingMessage(chatID: chat, userID: "1", text: "再查高雄的天氣，跟台北比一比哪裡比較熱。"))

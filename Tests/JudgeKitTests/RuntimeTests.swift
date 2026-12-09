@@ -74,9 +74,10 @@ struct RuntimeTests {
         }
     }
 
-    @Test("run 加代理人名稱是啟動")
+    @Test("run 加代理人名稱是啟動，名稱可以省略")
     func parsesRun() throws {
         #expect(try Runtime.parse(["run", "demo"], cwd: "/") == .run(agent: "demo"))
+        #expect(try Runtime.parse(["run"], cwd: "/") == .run(agent: nil))
     }
 
     @Test("help、-h、--help 都是顯示說明")
@@ -91,7 +92,7 @@ struct RuntimeTests {
         try await withAgent { cwd in
             let printed = Printed()
             try await Runtime.main(arguments: ["--help"], cwd: cwd, logger: .silent, output: printed.append)
-            #expect(printed.text.contains("judge run <代理人>"))
+            #expect(printed.text.contains("judge run [代理人]"))
             #expect(printed.text.contains("-h 或 --help"))
             #expect(printed.text.contains("demo"))
         }
@@ -100,7 +101,7 @@ struct RuntimeTests {
     @Test("什麼都沒打時印出說明，但算是錯誤")
     func emptyIsAnError() async throws {
         try await withAgent { cwd in
-            #expect(parseError([], cwd: cwd)?.contains("judge run <代理人>") == true)
+            #expect(parseError([], cwd: cwd)?.contains("judge run [代理人]") == true)
         }
     }
 
@@ -111,10 +112,47 @@ struct RuntimeTests {
         #expect(message?.contains("judge run judge-dev") == true)
     }
 
-    @Test("run 後面沒接名稱、或接的是選項，都報錯")
-    func requiresAgentName() {
-        #expect(parseError(["run"], cwd: "/")?.contains("run 後面要接代理人名稱") == true)
-        #expect(parseError(["run", "--help"], cwd: "/")?.contains("run 後面要接代理人名稱") == true)
+    @Test("run 後面接的是選項時報錯，不會當成代理人名稱")
+    func rejectsOptionAsAgentName() {
+        #expect(parseError(["run", "--help"], cwd: "/")?.contains("多了不認識的參數：--help") == true)
+    }
+
+    @Test("沒寫名稱、資料夾裡剛好一個代理人時就用它")
+    func defaultsToOnlyAgent() async throws {
+        try await withAgent(name: "solo") { cwd in
+            let name = try Runtime.defaultAgent(cwd: cwd)
+            #expect(name == "solo")
+        }
+    }
+
+    @Test("沒寫名稱、有好幾個代理人時讓用戶從清單挑")
+    func asksWhenSeveralAgents() async throws {
+        try await withAgent(name: "alpha") { cwd in
+            try FileManager.default.createDirectory(
+                atPath: cwd + "/.judge/beta", withIntermediateDirectories: true)
+            var offered: [String] = []
+            let name = try Runtime.defaultAgent(cwd: cwd) { _, options in
+                offered = options
+                return "beta"
+            }
+            #expect(offered == ["alpha", "beta"])
+            #expect(name == "beta")
+        }
+    }
+
+    @Test("沒寫名稱、一個代理人都沒有時報錯（沒有 .judge、或 .judge 是空的都一樣）")
+    func reportsNoAgents() throws {
+        let cwd = NSTemporaryDirectory() + "judge-no-agent-" + UUID().uuidString
+        try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: cwd) }
+        #expect(throws: RuntimeError.self) { try Runtime.defaultAgent(cwd: cwd) }
+        try FileManager.default.createDirectory(atPath: cwd + "/.judge", withIntermediateDirectories: true)
+        do {
+            _ = try Runtime.defaultAgent(cwd: cwd)
+            Issue.record("應該要丟錯")
+        } catch let error as RuntimeError {
+            #expect(error.message.contains("還沒有任何代理人"))
+        }
     }
 
     @Test("多打了參數就報錯，不要默默忽略")

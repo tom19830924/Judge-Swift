@@ -13,7 +13,7 @@
 ## 跑起來
 
 ```
-swift run judge run <代理人名稱>
+swift run judge run <代理人名稱>   # 只有一個代理人時可以省略名稱
 ```
 
 `judge help`（或 `-h`、`--help`）列出所有用法和可用的代理人。
