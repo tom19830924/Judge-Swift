@@ -6,38 +6,60 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-08，對應 main 的 0250742（多模型切換、ChatGPT 訂閱登入、命令列 `judge run`）。
+更新時間：2026-12-09，對應 main 的 e0666bc（出錯備註、Gemini 接力的實機測試、簽章和換模型的文件）。
 
 ## 現況
 
-### 做完的兩件事
+### 做完的事
 
 - **多模型切換**：同一段對話裡一輪換一個模型，跨閘道、跨 API 格式都接得上。設計和理由見
   `docs/schema.md`（設定檔、資料表、組請求的規則、參考了哪些專案），背景見 `docs/model-switching.md`，
-  三家 API 的實際格式見 `docs/api/`。
+  三家 API 的實際格式見 `docs/api/`。換模型前後實際送出的 JSON 見 `docs/api/model-switch-example.md`。
 - **ChatGPT 訂閱登入**：provider 加 `"auth": "chatgpt"`，用 `judge login <代理人>` 走裝置碼登入，
   token 存在代理人資料夾的 `<provider id>.auth.json`。用的是 Codex CLI 的 OAuth 和
   `chatgpt.com/backend-api/codex/responses`，**不是公開的 API**，OpenAI 隨時可能改。
+- **一輪出錯時留下系統備註**：HTTP 層重試都失敗、這一輪放棄時，除了傳「出錯了」給用戶，
+  也在對話寫一則 user 角色的「[系統備註] 上一輪處理時出錯（HTTP 500），沒有做完。」，
+  下一輪接手的模型才知道上一則訊息沒做完。理由見下面「不看就會改錯的」。
 
-### 實機驗證過的（2026-12-08）
+### 實機驗證過的（2026-12-09）
 
-用暫時的小程式跑（在 `/tmp/judge-live`，不在 repo；用真的 `Agent`、資料庫、工具和設定檔，只把 Telegram 換成假的）：
+兩個實機測試留在 repo 裡，都要設 `JUDGE_LIVE=1` 才跑（會打真的 API），平常的 `swift test` 會跳過：
 
-- 三個 provider、5 個模型（mixroute 的 Claude / GPT / Gemini、linkai 的 Claude、chatgpt 的 GPT）
-  跑過 21 輪交叉測試，5 個模型之間 20 種換手方向全部出現。暗號、檔案狀態、推算題都對。
-- 同名模型換 provider（Claude：mixroute ↔ linkai；GPT：mixroute ↔ chatgpt）：簽章和加密推理只送回自己的
-  provider，沒有被拒絕。
-- 一次多個工具呼叫（含 Gemini 只有第一個呼叫帶簽章的情況）、工具出錯、`ask` 之後換手（含換給 Gemini）都正常。
-- 某一輪做到一半被 mixroute 的 500 打斷時，對話紀錄停在最後成功的那一步，下一輪換別的模型也能看出做到哪裡。
-- 用戶實際走完一次 ChatGPT 的 OAuth 登入（Xcode 跑 `login judge-dev`），token 有效到 12/18。
+```
+JUDGE_LIVE=1 JUDGE_LIVE_RUNS=3 swift test --filter LiveCrossTest   # docs/tg-live-test.md 的 10 輪，連跑 3 次
+JUDGE_LIVE=1 swift test --filter LiveSwitchRecordTest              # 錄 model-switch-example.md 的請求和回覆
+```
+
+用真的 `Agent`、資料庫、工具和 judge-dev 的設定檔，只把 Telegram 換成假的。
+
+- `LiveCrossTest`（只用 mixroute 的 Claude / GPT / Gemini，Gemini 上場 5 次）連跑過三組、各 3 次：
+  檔案和答案全對，沒有 400，各家互相接手工具紀錄、Gemini 連續兩輪、一次多個工具、ask 的交接都正常。
+  碰到 500 時測試會重送同一段話，出錯備註都寫在對的位置，做到一半失敗的那次重送後也沒有重做。
+- **Gemini 常不照指令用工具**：叫它用 `read_file` 讀檔，它常直接拿前面對話的數字回答；
+  叫它用 ask，三次有兩次把問題寫成文字。這是模型行為，Claude 和 GPT 都會照做。
+- 2026-12-08 跑過 5 個模型（含 linkai、chatgpt）的 21 輪交叉測試，同名模型換 provider 也沒被拒絕。
+  那時 linkai 沒有遇到「帶推理呼叫工具、下一步要送回」的情況，所以沒發現下面的簽章問題。
+- 用戶實際走完一次 ChatGPT 的 OAuth 登入，token 有效到 12/18。
+
+### 已知問題
+
+- **mixroute 的 Gemini 常回 500**（`failed to decode credentials file: invalid character 'i' in literal false`）：
+  是 mixroute 讀不懂它自己存的 Google 憑證檔，用戶用 Postman 直接打也重現，只能請 mixroute 修。
+  時好時壞，大概是背後其中一組上游帳號壞了；實測 Gemini 上場約 18 次會有 3～4 次。
+  我們這邊 HTTP 層會先送 3 次，都失敗才回報出錯。
+- **linkai 不認自己發出的推理簽章**：Claude 帶著推理呼叫工具後，下一步把推理原樣送回就回 400
+  `Invalid signature in thinking block`，每次都這樣，重試也沒用。同樣的請求 mixroute 全部成功，
+  關掉推理 linkai 也正常，所以是 linkai 的問題。**用戶決定不處理**；要繼續用 linkai 的話，
+  把 config.json 裡 linkai 模型的 `thinking` 改成 `false`。細節和重現腳本見 `docs/api/linkai-thinking-signature.md`。
+  不改的話，那段推理會一直留在對話裡，之後每次用 l-Claude 都會 400，要換模型或 `/new` 才脫身。
 
 ### 下一步（依序，動手前都先 ask）
 
-1. Telegram 實機跑一輪：啟動改成 `judge run judge-dev`，用 `/model` 在 5 個模型之間換。
-   **Telegram 介面這段還沒驗過**（驗證程式沒有經過它）。
-2. **mixroute 的 Gemini 很不穩**：2026-12-08 的實機測試裡 12 次上場有 6 次回 500（`failed to decode credentials file`），
-   重試 3 次都失敗，那一輪就停在半路，要用戶說「繼續」。可以做的：重試久一點、log 記下重試、
-   失敗時換別的模型接手（Hermes 的 fallback）。用戶還沒決定要不要處理。
+1. Telegram 實機跑一輪：啟動改成 `judge run judge-dev`，用 `/model` 換模型。
+   **Telegram 介面這段還沒驗過**（實機測試都沒有經過它）。也還沒測過「出錯後換模型、說繼續」。
+2. 從下面「路線圖」挑下一件做。Claude 建議先做「可靠性」裡的小改進，最推薦「合併的用戶訊息之間加分隔」；
+   用戶還沒決定。
 3. ChatGPT 端點沒有命中 prompt cache（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，並把 system prompt
    放進開頭的 developer 項目（說 `instructions` 會被接在 input 後面、打斷快取）。訂閱不另外計費，
    但可能比較快吃掉額度。
@@ -49,14 +71,17 @@ ChatGPT 額度用完的錯誤實際長怎樣。
 
 ### 本機環境
 
-- `judge-dev/judge.db` 裡有一段 `chat_id` 是 `live-test` 的測試對話（21 輪交叉測試的結果，用戶要看 db 內容留的）。
-  正式啟動 bot 時會試著把它接回來、通知 `live-test`，送不出去只會記一行 log。不要的話刪掉 `judge.db`。
+- `judge-dev/judge.db` 裡是 2026-12-09 `LiveCrossTest` 留下的 3 段 `chat_id` 為 `live-test` 的對話（用戶要看 db 留的）。
+  正式啟動 bot 時會試著把它接回來、通知 `live-test`，送不出去只會記一行 log。不要的話刪掉 `judge.db`；
+  實機測試前也通常先刪掉（刪之前先確認裡面只有測試資料）。
 - `judge-dev/config.json` 有三個 provider：`mixroute`（Claude / GPT / Gemini）、`linkai`（Claude）、
-  `chatgpt`（`auth: chatgpt`，GPT）。
+  `chatgpt`（`auth: chatgpt`，GPT）。`/model` 的號碼依序是 1 m-Claude、2 m-GPT、3 m-Gemini、4 l-Claude、5 chatgpt。
 - 用戶用 Xcode 跑：Arguments Passed On Launch **一列一個參數**，啟動是 `run`、`judge-dev` 兩列，
   登入是 `login`、`judge-dev` 兩列。
 - Homebrew 裝的 `judge` 還是舊版（`judge <代理人>` 的寫法），升級後要改打 `judge run <代理人>`。
 - 讀檔和跑指令的工具擋不住 `.env` 和 `*.auth.json`：模型主動去讀的話讀得到。這是現有的設計，還沒處理。
+- 參考專案的原始碼淺複製在 `/tmp/oss-research/`（pi-mono、opencode、codex、crush、cline、goose、Vercel ai），
+  Hermes 在 `~/workspace/hermes-agent`。只讀不執行。`/tmp` 重開機會清掉，要用再 clone。
 
 ### mixroute 跟官方規格的差異
 
@@ -71,7 +96,7 @@ ChatGPT 額度用完的錯誤實際長怎樣。
 - /responses 多了 `content_filters`；回應被截斷時 `usage.output_tokens` 是 0。
 - 公司的 key 屬於 vip8 分組，只開了 Anthropic、OpenAI、Google 三家（Grok 等要另外申請）。
 - Gemini 原生要走 `/v1/models/{model}:generateContent`；`/v1beta` 會回
-  `failed to decode credentials file`。`/v1` 也常回同一個 500（見上面的下一步 2），偶爾 429，每步要 5～70 秒。
+  `failed to decode credentials file`。`/v1` 也常回同一個 500（見上面的「已知問題」），偶爾 429，每步要 5～70 秒。
 - **沒驗證到**：mixroute /messages 的上下文超長錯誤長怎樣，所以 `isContextTooLong`
   在 mixroute 上能不能抓到還不確定；prompt caching 在 mixroute 上有沒有真的命中。
 
@@ -94,6 +119,9 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
   一輪開始時才讀。每則 assistant 訊息記 provider、模型和原文（`messages.raw`）。
 - **對話**：每個聊天室一段進行中的對話，同一聊天室排隊處理，步數上限（預設 30）到了停下來
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
+  一輪出錯（HTTP 層重試都失敗）就結束，做完的步驟留著，再寫一則系統備註讓下一輪的模型知道。
+- **一輪的分工**：`TurnRunner.run` 只管一輪的開始、結束和出錯；`runSteps` 的每一步都是
+  「寫入新來的用戶訊息 → 送出 → 收到回覆、寫入 → 跑工具、寫入結果」，第一則訊息和中途插話走同一條路。
 - **指令**：`/new`、`/resume`、`/rename`、`/model`、`/status`，啟動時註冊成 Telegram 的指令選單。
 - **命令列**：`judge run <代理人>` 啟動、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
   一律要寫動作，舊的 `judge <代理人>` 不再接受。Xcode 的 Arguments Passed On Launch 一列一個參數。
@@ -106,11 +134,16 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - **停止與插話**：停止按鈕中止整輪（推論 + 執行中的指令 + 同一步剩下的工具 + 排隊的訊息）；
   打字一律是插話，會併進下一次請求的上下文。Ctrl+C / SIGTERM 會先殺乾淨再退出。
 - **佔用鎖**：同一個代理人只能跑一個（`judge.pid`），不同代理人可以並存。
-- **log**：一輪推論一段，含時間、步數、token 用量、工具名稱與摘要。
+- **log**：一輪推論一段，含時間、步數、token 用量、工具名稱與摘要。跟寫入有關的 log 都在寫完 db 之後才印，
+  看到 `← 回應` 就代表那一步的回覆已經存好。
+- **HTTP 重試**：所有對外請求都經過 `JSONClient.sendRaw`，最多送 3 次、間隔 2 秒和 4 秒，
+  只重試 408、429、5xx 和連線錯誤，不讀 `Retry-After`。
 
-## 還沒做的
+## 路線圖
 
-由上往下做，同一段裡的項目可以分開 commit。TS 版（`~/workspace/Judge`）有對應實作可以參考。
+還沒做的事，由上往下做，同一段裡的項目可以分開 commit。TS 版（`~/workspace/Judge`）有對應實作可以參考。
+「可靠性」和「之後可以考慮的功能」兩段是 2026-12-09 對照開源專案挑出來的，只留適合個人使用的；
+參考專案的原始碼位置見「本機環境」。
 
 ### 上下文安全（優先度最高）
 
@@ -125,6 +158,25 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - `/resume` 擋下裝不下的舊對話。
 
 做完這段才適合考慮壓縮或摘要。
+
+### 可靠性（小改進）
+
+都是改動不大、讓現有功能更穩的事。
+
+- **合併的用戶訊息之間加分隔**：連續的用戶訊息現在直接黏成一則、中間什麼都沒有
+  （出錯後的下一則、一次傳好幾則、插話接在工具結果後面）。f2 那次「要」跟下一句黏成「要先讀取…」
+  就是這樣被誤讀的。Hermes 用空行分開，Crush、Hermes 還會在中途插話前加標記
+  （「你工作時用戶傳來的」）。開源專案裡只有 Goose 跟我們一樣什麼都不加。
+- **讀 `Retry-After`、間隔加隨機**：除了我們，查過的每一家都讀服務商給的等待秒數（通常設上限 60 秒～15 分鐘），
+  多數會在間隔上加一點隨機誤差。改 `RetryPolicy` 就好。
+- **空回覆先自動重試**：現在直接結束這一輪、db 不留紀錄。Goose 會補一句「模型回了空的，再試一次」
+  最多 3 次，Cline 先默默重試、OpenCode 撞到 `max_tokens` 會自動續寫。順便辨識 `stop_reason: refusal`
+  （TS 版會寫一則 assistant 訊息維持交替，見下面「零碎的」）。
+- **簽章被拒時拿掉推理重試**（linkai 的情況）：Goose 和 Hermes 收到 `Invalid signature` 的 400
+  會拿掉推理再送一次；Hermes 還記住被拒的推理以後不送，而且對不認識的 Anthropic 相容閘道一律不送推理。
+  用戶目前決定不處理 linkai，這項排在最後。
+- **出錯時自動換備用模型**：Hermes 在重試都失敗後會換設定好的備用 provider 接手。
+  可以解決 mixroute Gemini 500 要用戶手動換模型的問題。要先想清楚備用模型怎麼設定、要不要告訴用戶換了。
 
 ### 推理內容（thinking / reasoning）
 
@@ -187,6 +239,18 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - **Telegram 回 409 時完全不吭聲**：409 是「有人在搶同一個 token」的鐵證，
   pid 鎖抓不到跨目錄、跨機器的衝突，這是第二道防線。現在用戶只會覺得 bot 時好時壞。
 
+### 之後可以考慮的功能
+
+用手機透過 Telegram 用會比較有感的功能。
+
+- **上下文壓縮**：對話太長時自動摘要前面的內容。pi、OpenCode、Codex、Hermes 都有。
+  要等「上下文安全」做完。
+- **傳照片給模型看**：Telegram 收到圖片就交給模型讀圖（Hermes 的 `vision_tools`、`gateway/run_inbound_media.py`）。
+- **語音訊息轉文字**（Hermes 的 `gateway/run_inbound_transcription.py`）。
+- **網路搜尋、讀網頁的工具**：現在只能讀寫本機檔案和跑指令（Hermes 的 `tools/web_tools.py`）。
+- **排程任務**：定時提醒、每天固定做某件事（Hermes 的 `cron/`、`tools/cronjob_tools.py`）。
+- **搜尋以前的對話**：現在只能用 `/resume` 看最近 10 段（Hermes 的 `tools/session_search_tool.py`）。
+
 ### 明確不做的
 
 - `/start`、`/help`：有白名單、只有用戶自己會用；指令選單已經註冊，打 `/` 就列得出說明。
@@ -194,16 +258,24 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - 寫檔、跑指令的核准：等 `requestApproval` 做好才有基礎，而且會很吵，要再討論。
 - 多層 judge 資料夾解析：只認執行位置的 `.judge`，找不到就報錯。刻意簡化。
 - `@botname` 的剝除：私訊用不到。
+- 多人協作看板、瀏覽器自動化、生成圖片和影片、技能市集、外掛系統、MCP：2026-12-09 對照開源專案時刻意不放進路線圖，對個人使用太重或用不到。
 
 ## 不看就會改錯的
 
 ### Anthropic Messages API
 
 - **user / assistant 必須嚴格交替**，而工具結果也算 user。所以緊接在工具結果之後的真實
-  用戶訊息只能**併進那一則**，不能自己插在中間——插話之所以放在每一步開頭接走
-  （`TurnRunner.takeWaiting`），就是因為那一刻上下文保證完整。
+  用戶訊息只能**併進那一則**，不能自己插在中間——插話之所以在每一步開頭接走
+  （`TurnRunner.runSteps` 迴圈的開頭），就是因為那一刻上下文保證完整。
+  不能改到一步的結尾接：最後一步接走的訊息沒有下一步可以寫，會不見。
 - 連續的用戶訊息在記憶體裡合併成一則，資料庫分開存，讀回來時再合併（`SessionStore.repaired`）。
-- 一輪出錯時不丟棄整輪，用 `Conversations.repair` 把半截的工具呼叫補成「中斷」。
+- 一輪出錯時不丟棄整輪，用 `Conversations.repair` 把半截的工具呼叫補成「中斷」，
+  **再**寫出錯的系統備註（順序反過來，備註會併進半截的工具呼叫裡）。
+- **出錯備註是 user 角色、會送給模型，這點跟開源專案都不一樣**：Hermes、Goose 也會存一筆失敗紀錄，
+  但只給人看、送請求前拿掉；pi、Codex、Crush 只顯示在畫面上；pi、OpenCode、Cline 改成自動重試整步。
+  我們刻意送給模型，因為不送的話，下一輪只能靠模型自己從前後文猜上一件事有沒有做完（f2 那次就猜錯了）。
+  備註只寫事實和錯誤種類（`TurnRunner.failureKind`），不叫模型補做、不放回應本文。
+  用 user 角色是因為 Messages API 的對話中間沒有 system 角色，寫成 assistant 模型會以為是自己說的。
 - **紀錄裡有工具呼叫就一定要附工具定義**。`/rename` 的取名請求因此不帶對話本身，
   它是獨立於對話之外的一次性請求，問答都不寫進紀錄。
 - 快取斷點標在 system 和**最後兩則**用戶訊息：最後一則讓下次讀得到，倒數第二則確保這次
@@ -217,6 +289,8 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
     讀到自己之前的推理（`input_tokens` 看得出有被讀進去），不是為了避免 400。
   - 改推理摘要文字不會被擋；改 `signature` 回 400。簽章一定要原樣保存。
   - 換服務商時別家的推理一定要濾掉（簽章只有原廠認得），所以每則 assistant 訊息都標 provider id 和模型。
+  - 2026-12-09 再測一次：第二步完全不帶推理，mixroute 9 次全部成功。三步迴圈裡簽章怎麼來回見
+    `docs/api/anthropic-messages.md`。linkai 是例外，見「已知問題」。
 
 ### 多模型
 
@@ -226,7 +300,8 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - **別家的推理不要轉成文字送出**：新模型會以為那是自己說過的話。直接丟掉（pi、OpenCode 的做法）。
 - **`JSONValue` 自己也吃 `nil` 字面值**：在 `[JSONValue?]` 的地方寫 `cond ? nil : x`，
   `nil` 會變成 `JSONValue.null` 而不是「沒有原文」，要寫 `JSONValue?.none`。
-- **OpenAI**：`store: false`，每次送完整歷史；原文送回時拿掉項目 `id`。
+- **OpenAI**：`store: false`，每次送完整歷史；原文送回時拿掉項目 `id`。拿掉的理由是「帶著可能被拒絕」，
+  我們沒實測過帶著會怎樣；開源專案多數保留推理項目的 `rs_` id 也能用，所以兩種都可行，現在的做法實測沒問題、不用改。
   工具參數是 JSON **字串**；沒有停止原因欄位，有 `function_call` 就是要用工具。
 - **Gemini**：`thoughtSignature` 附在 part 上、不是獨立區塊，掛著簽章的空文字也要留；
   呼叫工具時 `finishReason` 也是 `STOP`；工具結果要帶工具名稱。**每個**沒簽章的工具呼叫都補
