@@ -15,16 +15,17 @@ struct AgentPathsTests {
     @Test("代理人路徑由 home 和名稱組出來")
     func buildsAgentPaths() throws {
         let paths = try AgentPaths(home: "/tmp/.judge", name: "dev")
-        #expect(paths.dir == "/tmp/.judge/agents/dev")
-        #expect(paths.config == "/tmp/.judge/agents/dev/config.json")
-        #expect(paths.env == "/tmp/.judge/agents/dev/.env")
-        #expect(paths.identity == "/tmp/.judge/agents/dev/IDENTITY.md")
-        #expect(paths.pid == "/tmp/.judge/agents/dev/judge.pid")
+        #expect(paths.dir == "/tmp/.judge/dev")
+        #expect(paths.config == "/tmp/.judge/dev/config.json")
+        #expect(paths.env == "/tmp/.judge/dev/.env")
+        #expect(paths.identity == "/tmp/.judge/dev/IDENTITY.md")
+        #expect(paths.pid == "/tmp/.judge/dev/judge.pid")
     }
 
     @Test("不合法的代理人名稱會被擋掉")
     func rejectsBadAgentName() {
-        for name in ["", "a/b", "..", "."] {
+        // `.` 開頭的名稱留給共用的東西，也會被擋
+        for name in ["", "a/b", "..", ".", ".shared"] {
             #expect(throws: RuntimeError.self) { try AgentPaths(home: "/tmp", name: name) }
         }
     }
@@ -60,14 +61,14 @@ struct AgentPathsTests {
         }
     }
 
-    @Test("列出代理人資料夾裡的代理人")
+    @Test("列出 .judge 底下的代理人，檔案和 . 開頭的資料夾不算")
     func listsAgents() throws {
         try withTempDir { dir in
-            for name in ["alpha", "beta"] {
+            for name in ["alpha", "beta", ".shared"] {
                 try FileManager.default.createDirectory(
-                    atPath: dir + "/agents/" + name, withIntermediateDirectories: true)
+                    atPath: dir + "/" + name, withIntermediateDirectories: true)
             }
-            try "x".write(toFile: dir + "/agents/note.txt", atomically: true, encoding: .utf8)
+            try "x".write(toFile: dir + "/note.txt", atomically: true, encoding: .utf8)
             #expect(AgentPaths.listAgents(home: dir) == ["alpha", "beta"])
         }
     }

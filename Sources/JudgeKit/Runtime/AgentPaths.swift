@@ -1,7 +1,10 @@
 import Foundation
 
-/// 代理人資料夾的位置。
+/// 代理人資料夾的位置：執行位置的 `.judge/<代理人名稱>/`。
 /// 一律用執行位置的 .judge，找不到就報錯，不會去別的地方找。
+///
+/// `.judge` 底下的資料夾都是代理人。之後要放所有代理人共用的東西，
+/// 用檔案或 `.` 開頭的名稱，才不會跟代理人混在一起（所以代理人名稱不能用 `.` 開頭）。
 public struct AgentPaths: Sendable {
     public let home: String
     public let name: String
@@ -16,12 +19,12 @@ public struct AgentPaths: Sendable {
     public var pid: String { dir + "/judge.pid" }
 
     public init(home: String, name: String) throws {
-        guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
+        guard !name.isEmpty, !name.contains("/"), !name.hasPrefix(".") else {
             throw RuntimeError.message("代理人名稱不合法：\(name)")
         }
         self.home = home
         self.name = name
-        self.dir = home + "/agents/" + name
+        self.dir = home + "/" + name
     }
 
     /// 執行位置底下的 .judge。沒有就報錯，請用戶換個目錄執行。
@@ -38,10 +41,9 @@ public struct AgentPaths: Sendable {
 
     /// 列出 judge 資料夾底下有哪些代理人，給錯誤訊息用
     public static func listAgents(home: String, fileManager: FileManager = .default) -> [String] {
-        let agentsDir = home + "/agents"
-        let names = (try? fileManager.contentsOfDirectory(atPath: agentsDir)) ?? []
+        let names = (try? fileManager.contentsOfDirectory(atPath: home)) ?? []
         return names.filter { name in
-            isDirectory(agentsDir + "/" + name, fileManager: fileManager) && !name.hasPrefix(".")
+            isDirectory(home + "/" + name, fileManager: fileManager) && !name.hasPrefix(".")
         }.sorted()
     }
 

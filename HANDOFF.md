@@ -111,7 +111,7 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
   指令是 `Commands/` 裡各自的 `ChatCommand`、對話狀態和存取是 `Conversations`、
   分批是 `Inbox`、每個聊天室依序處理是 `ChatQueue`。`TurnRunner` 透過 `TurnHost`
   協定跟 Agent 要插話和「可被新訊息中止的模型請求」，不認識佇列。
-- **設定**：`.judge/agents/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`，
+- **設定**：`.judge/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`，
   用 ChatGPT 登入的話還有 `<provider id>.auth.json`。
   `config.json` 的 `providers` 列出閘道和模型，每個模型明寫 `api`；key 照 provider id 找 `<ID>_API_KEY`，
   `auth: chatgpt` 的 provider 不用 key。

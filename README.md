@@ -18,7 +18,7 @@ swift run judge run <代理人名稱>
 
 `judge help`（或 `-h`、`--help`）列出所有用法和可用的代理人。
 
-執行位置底下要有 `.judge/agents/<代理人名稱>/`，裡面放：
+執行位置底下要有 `.judge/<代理人名稱>/`，裡面放（`.judge` 底下的每個資料夾就是一個代理人，名稱不能用 `.` 開頭）：
 
 - `config.json` — 用哪些模型和通訊軟體
 - `.env` — API key、bot token（不要進版控）

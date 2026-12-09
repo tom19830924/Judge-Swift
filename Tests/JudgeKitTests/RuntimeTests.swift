@@ -17,7 +17,7 @@ struct RuntimeTests {
         _ body: (String) async throws -> Void,
     ) async rethrows {
         let cwd = NSTemporaryDirectory() + "judge-runtime-" + UUID().uuidString
-        let dir = cwd + "/.judge/agents/" + name
+        let dir = cwd + "/.judge/" + name
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: cwd) }
         try? config.write(toFile: dir + "/config.json", atomically: true, encoding: .utf8)
@@ -167,7 +167,7 @@ struct RuntimeTests {
             #expect(printed.text.contains("https://auth.openai.com/codex/device"))
             #expect(printed.text.contains("ABCD-1234"))
             #expect(printed.text.contains("登入完成"))
-            let saved = try ChatGPTSession.load(from: cwd + "/.judge/agents/demo/chatgpt.auth.json")
+            let saved = try ChatGPTSession.load(from: cwd + "/.judge/demo/chatgpt.auth.json")
             #expect(saved?.refreshToken == "R1")
 
             // 登入之後啟動，不會再提醒要登入
@@ -266,7 +266,7 @@ struct RuntimeTests {
     func holdsLockWhilePrepared() async throws {
         try await withAgent { cwd in
             let launch = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
-            let path = cwd + "/.judge/agents/demo/judge.pid"
+            let path = cwd + "/.judge/demo/judge.pid"
             #expect(FileManager.default.fileExists(atPath: path))
             launch.lock.release()
             #expect(!FileManager.default.fileExists(atPath: path))
@@ -278,7 +278,7 @@ struct RuntimeTests {
         try await withAgent { cwd in
             // 測試自己就是一個程序，再呼叫一次 prepare 會被當成「同一個程序重複取鎖」而放行。
             // 要模擬別人佔著，就寫一個確定活著、又確定不是自己的 pid：1 是 launchd/init
-            let path = cwd + "/.judge/agents/demo/judge.pid"
+            let path = cwd + "/.judge/demo/judge.pid"
             try "1\n".write(toFile: path, atomically: true, encoding: .utf8)
             do {
                 _ = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
@@ -295,7 +295,7 @@ struct RuntimeTests {
     func releasesLockWhenPrepareFails() async throws {
         try await withAgent(config: Self.config(models: #"[{"model":"m","api":"nope"}]"#)) { cwd in
             _ = try? await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
-            #expect(!FileManager.default.fileExists(atPath: cwd + "/.judge/agents/demo/judge.pid"))
+            #expect(!FileManager.default.fileExists(atPath: cwd + "/.judge/demo/judge.pid"))
         }
     }
 }

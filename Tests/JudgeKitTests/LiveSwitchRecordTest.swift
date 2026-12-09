@@ -79,7 +79,7 @@ struct LiveSwitchRecordTest {
     func record() async throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().path
-        let secrets = DotEnv.load(from: repo + "/.judge/agents/judge-dev/.env")
+        let secrets = DotEnv.load(from: repo + "/.judge/judge-dev/.env")
         let key = try #require(secrets["MIXROUTE_API_KEY"])
         let base = "https://api.mixroute.ai"
         let recorder = Recorder()

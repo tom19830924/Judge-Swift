@@ -47,7 +47,7 @@ struct LiveCrossTest {
     func run() async throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().path
-        let dir = repo + "/.judge/agents/judge-dev"
+        let dir = repo + "/.judge/judge-dev"
         let secrets = DotEnv.load(from: dir + "/.env")
         let config = try Config.load(from: dir + "/config.json")
         let catalog = try ModelCatalog.build(
