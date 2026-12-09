@@ -6,7 +6,7 @@
 這份文件只寫「現在是什麼樣子」和「不看就會改錯的理由」。
 某個功能當初為什麼那樣做，`git log` 的 commit 訊息裡有完整的來龍去脈。
 
-更新時間：2026-12-09，對應 main 的 e0666bc（出錯備註、Gemini 接力的實機測試、簽章和換模型的文件）。
+更新時間：2026-12-09 晚上（初始化流程、一個服務商一個模型做到第 1 批）。
 
 ## 現況
 
@@ -21,6 +21,10 @@
 - **一輪出錯時留下系統備註**：HTTP 層重試都失敗、這一輪放棄時，除了傳「出錯了」給用戶，
   也在對話寫一則 user 角色的「[系統備註] 上一輪處理時出錯（HTTP 500），沒有做完。」，
   下一輪接手的模型才知道上一則訊息沒做完。理由見下面「不看就會改錯的」。
+- **初始化流程**：資料夾裡沒有代理人時，`judge run` 在終端機問 bot token、名稱和主人的帳號編號，
+  機器人上線後在 Telegram 打 `/init` 設定服務商（網址 → key → 選一個模型），設定完直接切換成正常模式。
+- **一個服務商一個模型**（改到一半，見「下一步」1）：設定檔每個服務商只記現在用的一個模型；
+  現在用哪一家不寫進設定檔，從對話紀錄推回來；`/providers` 換服務商。設計見 `docs/schema.md`。
 
 ### 實機驗證過的（2026-12-09）
 
@@ -56,14 +60,21 @@ JUDGE_LIVE=1 swift test --filter LiveSwitchRecordTest              # 錄 model-s
 
 ### 下一步（依序，動手前都先 ask）
 
-1. Telegram 實機跑一輪：啟動改成 `judge run judge-dev`，用 `/model` 換模型。
-   **Telegram 介面這段還沒驗過**（實機測試都沒有經過它）。也還沒測過「出錯後換模型、說繼續」。
-2. 從下面「路線圖」挑下一件做。Claude 建議先做「可靠性」裡的小改進，最推薦「合併的用戶訊息之間加分隔」；
+1. **把「一個服務商一個模型」做完**，用戶要分三批、每批都實機測過：
+   - 第 1 批（做完，用戶在測）：設定檔新格式、現在用哪家的規則、`/model` 改名 `/providers`、`/init` 改單選
+   - 第 2 批：`/models`，列出現在這家的模型（即時問 `/v1/models`），單選後用按鈕問推理設定
+     （anthropic 問 thinking 開關和 effort；openai、gemini 只問 effort；每題都有「預設」＝不寫），
+     存進 config.json、馬上生效。單選清單用 TelegramKit 的 `TelegramPicker`
+   - 第 3 批：`/providers` 最下面加「➕ 新增服務商」（走 `/init` 那套流程），`/init` 選完模型也問推理設定
+   - 換模型要馬上生效：`ModelSelection` 的清單現在啟動後就固定，要改成可以換掉某家的用戶端
+   - 之後 `LiveCrossTest` 要改寫：它用 `/providers 1`～`5` 在 judge-dev 的五個模型之間切換，新格式下不成立
+2. Telegram 實機跑一輪（`/providers`、`/resume` 跟著換服務商、重啟接回）。也還沒測過「出錯後換模型、說繼續」。
+3. 從下面「路線圖」挑下一件做。Claude 建議先做「可靠性」裡的小改進，最推薦「合併的用戶訊息之間加分隔」；
    用戶還沒決定。
-3. ChatGPT 端點沒有命中 prompt cache（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，並把 system prompt
+4. ChatGPT 端點沒有命中 prompt cache（實測快取一直是 0）。pi 有帶 `prompt_cache_key`，並把 system prompt
    放進開頭的 developer 項目（說 `instructions` 會被接在 input 後面、打斷快取）。訂閱不另外計費，
    但可能比較快吃掉額度。
-4. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
+5. 小修：`stop_reason` 的 `refusal`、`model_context_window_exceeded` 現在都變成 `.other`，
    要給用戶看得懂的訊息；mixroute 模型名稱打錯回 503（`code: model_not_found`），會被重試 3 次。
 
 還沒驗到、但不急的：ChatGPT token 過期後自動換新（要等 12/18，或手動改 `expiresAt` 測）；
@@ -71,13 +82,11 @@ ChatGPT 額度用完的錯誤實際長怎樣。
 
 ### 本機環境
 
-- `judge-dev/judge.db` 裡是 2026-12-09 `LiveCrossTest` 留下的 3 段 `chat_id` 為 `live-test` 的對話（用戶要看 db 留的）。
-  正式啟動 bot 時會試著把它接回來、通知 `live-test`，送不出去只會記一行 log。不要的話刪掉 `judge.db`；
-  實機測試前也通常先刪掉（刪之前先確認裡面只有測試資料）。
-- `judge-dev/config.json` 有三個 provider：`mixroute`（Claude / GPT / Gemini）、`linkai`（Claude）、
-  `chatgpt`（`auth: chatgpt`，GPT）。`/model` 的號碼依序是 1 m-Claude、2 m-GPT、3 m-Gemini、4 l-Claude、5 chatgpt。
-- 用戶用 Xcode 跑：Arguments Passed On Launch **一列一個參數**，啟動是 `run`、`judge-dev` 兩列，
-  登入是 `login`、`judge-dev` 兩列。
+- 現在的代理人是 `.judge/judge/`（用 `/init` 建的）：`config.json` 是新格式，`mixroute`（GPT，effort medium）
+  和 `linkai`（Claude，thinking false，避開 linkai 的簽章問題），`.env` 有兩家的 key 和 Telegram token。
+  原本的 `judge-dev` 用戶已經備份後刪掉（舊格式，新程式讀不了）。
+- 用戶用 Xcode 跑：Arguments Passed On Launch **一列一個參數**，啟動是 `run`（只有一個代理人時可以不寫名稱），
+  登入是 `login`、代理人名稱兩列。
 - Homebrew 裝的 `judge` 還是舊版（`judge <代理人>` 的寫法），升級後要改打 `judge run <代理人>`。
 - 讀檔和跑指令的工具擋不住 `.env` 和 `*.auth.json`：模型主動去讀的話讀得到。這是現有的設計，還沒處理。
 - 參考專案的原始碼淺複製在 `/tmp/oss-research/`（pi-mono、opencode、codex、crush、cline、goose、Vercel ai），
@@ -113,17 +122,19 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
   協定跟 Agent 要插話和「可被新訊息中止的模型請求」，不認識佇列。
 - **設定**：`.judge/<名稱>/` 的 `config.json` + `.env` + `IDENTITY.md` + `judge.db`，
   用 ChatGPT 登入的話還有 `<provider id>.auth.json`。
-  `config.json` 的 `providers` 列出閘道和模型，每個模型明寫 `api`；key 照 provider id 找 `<ID>_API_KEY`，
-  `auth: chatgpt` 的 provider 不用 key。
-- **換模型**：`/model` 換的是聊天室目前的模型（`ModelSelection`），只存在記憶體、重啟回到預設，
-  一輪開始時才讀。每則 assistant 訊息記 provider、模型和原文（`messages.raw`）。
+  `config.json` 的 `providers` 列出服務商，每家只記現在用的一個模型（`model`、`api` 和參數寫在同一層）；
+  key 照 provider id 找 `<ID>_API_KEY`，`auth: chatgpt` 的 provider 不用 key。
+- **換服務商**：`/providers` 換的是聊天室目前的服務商（`ModelSelection`），一輪開始時才讀。
+  不寫進設定檔：冷啟動和 `/resume` 用那段對話最後一則回覆的服務商，`/new` 沿用，第一次用第一家。
+  每則 assistant 訊息記 provider、模型和原文（`messages.raw`）。
 - **對話**：每個聊天室一段進行中的對話，同一聊天室排隊處理，步數上限（預設 30）到了停下來
   附「繼續」按鈕。訊息即時寫入資料庫，讀回來會修復成 API 接受的形狀。
   一輪出錯（HTTP 層重試都失敗）就結束，做完的步驟留著，再寫一則系統備註讓下一輪的模型知道。
 - **一輪的分工**：`TurnRunner.run` 只管一輪的開始、結束和出錯；`runSteps` 的每一步都是
   「寫入新來的用戶訊息 → 送出 → 收到回覆、寫入 → 跑工具、寫入結果」，第一則訊息和中途插話走同一條路。
-- **指令**：`/new`、`/resume`、`/rename`、`/model`、`/status`，啟動時註冊成 Telegram 的指令選單。
-- **命令列**：`judge run [代理人]` 啟動（只有一個代理人時可以省略名稱，好幾個就要指定；一個都沒有時在終端機問 bot token、名稱和主人的 Telegram 帳號編號，建立 `.judge/<名稱>/` 後機器人上線；還沒設定模型的代理人進入設定模式，在 Telegram 打 `/init` 設定服務商網址、key、勾選模型，完成後直接切換成正常模式、不用重啟。初始化流程都在 `AgentSetup`（含 AgentSetup+Telegram.swift），勾選清單是 TelegramKit 的 `TelegramChecklist`）、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
+- **指令**：`/new`、`/resume`、`/rename`、`/providers`、`/status`，啟動時註冊成 Telegram 的指令選單。
+  設定模式（還沒有模型）只有 `/init`。
+- **命令列**：`judge run [代理人]` 啟動（只有一個代理人時可以省略名稱，好幾個就要指定；一個都沒有時在終端機問 bot token、名稱和主人的 Telegram 帳號編號，建立 `.judge/<名稱>/` 後機器人上線；還沒設定模型的代理人進入設定模式，在 Telegram 打 `/init` 設定服務商網址、key、選一個模型，完成後直接切換成正常模式、不用重啟。初始化流程都在 `AgentSetup`（含 AgentSetup+Telegram.swift），單選清單是 TelegramKit 的 `TelegramPicker`；複選的 `TelegramChecklist` 目前沒用到，用戶要留著）、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
   一律要寫動作，舊的 `judge <代理人>` 不再接受。Xcode 的 Arguments Passed On Launch 一列一個參數。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
 - **推理**：模型的 `thinking`（只有 anthropic）和 `effort`，不寫就不送、交給模型預設。
@@ -217,11 +228,9 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 
 ### 模型與設定管理
 
-- `/model` 目前只列設定檔裡的模型，換了不寫回 config.json（用戶決定的）。
-  要從服務商撈模型清單的話，要先給 `ModelClient` 加可選的 `listModels`。
 - 自動命名：目前標題是第一則訊息的前 40 字，`/resume` 清單會是一排雷同的句子。
   `SessionTitle.request(for:)` 可以直接用。用戶傾向「自動取一次，不滿意再 `/rename`」。
-- 互動式 setup：`judge setup <名稱>`，現在只能手寫 config.json 和 .env。
+- 新增第二個代理人：還沒討論（用戶的問題 2）。`judge run` 只在一個代理人都沒有時才走初始化流程。
 
 ### 零碎的
 

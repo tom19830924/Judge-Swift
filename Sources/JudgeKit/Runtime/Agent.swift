@@ -11,7 +11,7 @@ import Foundry
 /// 收訊息的決定都在 actor 裡同步做完，中間沒有 `await`：
 /// 否則兩則連打的訊息可能被拆成兩批，或是排隊的順序跟收到的順序對不上。
 public actor Agent: TurnHost {
-    /// 每個聊天室目前用哪個模型。一輪開始時才讀，`/model` 換掉後下一輪生效
+    /// 每個聊天室目前用哪個服務商。一輪開始時才讀，`/providers` 換掉後下一輪生效
     let models: ModelSelection
     let channel: any Channel
     let conversations: Conversations
@@ -150,9 +150,12 @@ public actor Agent: TurnHost {
         }
         for session in restored {
             let chatID = session.info.chatID
-            logger.log(tag: chatID, "啟動接回：\(session.info.title)（\(session.history.count) 則）")
+            // 服務商接回這段對話最後用的那家
+            await models.follow(session.history, chatID: chatID)
+            let current = await models.current(chatID: chatID).label
+            logger.log(tag: chatID, "啟動接回：\(session.info.title)（\(session.history.count) 則），用 \(current)")
             try? await channel.send(
-                chatID: chatID, text: "🔄 已重新啟動，接續上次的對話。\n\(session.label)")
+                chatID: chatID, text: "🔄 已重新啟動，接續上次的對話。\n\(session.label)\n服務商：\(current)")
         }
     }
 

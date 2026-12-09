@@ -19,7 +19,7 @@ import Testing
 struct LiveCrossTest {
     struct Round {
         var number: Int
-        /// `/model` 的號碼，nil 是沿用上一輪的模型
+        /// `/providers` 的號碼，nil 是沿用上一輪的服務商
         var model: Int?
         var text: String
     }
@@ -118,7 +118,7 @@ struct LiveCrossTest {
             var retries: [String] = []
             for round in Self.rounds {
                 print("\n========== 第 \(run) 次・第 \(round.number) 輪 ==========")
-                if let model = round.model { await command("model", String(model)) }
+                if let model = round.model { await command("providers", String(model)) }
                 for attempt in 1...Self.maxAttempts {
                     let before = await channel.sent.count
                     print(">>> 用戶（第 \(attempt) 次）：\(round.text)")

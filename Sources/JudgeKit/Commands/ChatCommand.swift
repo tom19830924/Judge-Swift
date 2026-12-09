@@ -19,7 +19,7 @@ struct CommandContext: Sendable {
     let chatID: String
     let conversations: Conversations
     let channel: any Channel
-    /// 每個聊天室目前用的模型。/model 換它、/status 顯示它，
+    /// 每個聊天室目前用的服務商。/providers 換它、/status 顯示它，
     /// 需要問模型的指令（例如 /rename 取名）也用它，問答不會寫進對話
     let models: ModelSelection
     let typing: TypingIndicator
@@ -42,7 +42,7 @@ struct CommandRouter: Sendable {
         NewCommand(),
         ResumeCommand(),
         RenameCommand(),
-        ModelCommand(),
+        ProvidersCommand(),
         StatusCommand(),
     ])
 

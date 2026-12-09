@@ -28,20 +28,22 @@ struct RuntimeTests {
         try await body(cwd)
     }
 
-    /// 設定檔：一個 mixroute provider，模型清單和其他欄位可以換
+    /// 設定檔：一個 mixroute provider，模型、多加的服務商和其他欄位可以換
     static func config(
-        models: String = #"[{"model":"claude-test","api":"anthropic"}]"#, extra: String = "",
+        model: String = #""model":"claude-test","api":"anthropic""#, moreProviders: String = "",
+        extra: String = "",
     ) -> String {
-        #"{"providers":[{"id":"mixroute","baseURL":"https://x","models":"# + models + #"}],"#
+        #"{"providers":[{"id":"mixroute","baseURL":"https://x","# + model + "}" + moreProviders + "],"
             + #""channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}"# + extra + "}"
     }
 
-    @Test("組裝成功，banner 帶上代理人、通訊軟體、預設模型和模型數")
+    @Test("組裝成功，banner 帶上代理人、通訊軟體、第一個服務商和服務商數")
     func preparesAgent() async throws {
-        let models = #"[{"model":"claude-test","api":"anthropic"},{"model":"claude-b","api":"anthropic"}]"#
-        try await withAgent(config: Self.config(models: models)) { cwd in
+        let linkai = #",{"id":"linkai","baseURL":"https://y","model":"claude-b","api":"anthropic"}"#
+        let env = "MIXROUTE_API_KEY=K\nLINKAI_API_KEY=K\nTELEGRAM_BOT_TOKEN=T\n"
+        try await withAgent(config: Self.config(moreProviders: linkai), env: env) { cwd in
             let launch = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
-            #expect(launch.banner.contains("Judge 已啟動：demo（Telegram × mixroute / claude-test，共 2 個模型）"))
+            #expect(launch.banner.contains("Judge 已啟動：demo（Telegram × mixroute / claude-test，共 2 個服務商）"))
             #expect(launch.banner.contains(cwd))
         }
     }
@@ -169,9 +171,10 @@ struct RuntimeTests {
 
     @Test("沒指定 provider 時，只有一個要登入的才自動選；指定的要是用 ChatGPT 登入的")
     func choosesLoginTarget() throws {
-        let key = Config.Provider(id: "mixroute", baseURL: "https://x", models: [])
-        let one = Config.Provider(id: "chatgpt", auth: "chatgpt", models: [])
-        let two = Config.Provider(id: "chatgpt2", auth: "chatgpt", models: [])
+        let model = Config.ModelEntry(model: "gpt", api: "openai")
+        let key = Config.Provider(id: "mixroute", baseURL: "https://x", model: model)
+        let one = Config.Provider(id: "chatgpt", auth: "chatgpt", model: model)
+        let two = Config.Provider(id: "chatgpt2", auth: "chatgpt", model: model)
         #expect(try Runtime.loginTarget(in: [key, one], requested: nil).id == "chatgpt")
         #expect(try Runtime.loginTarget(in: [key, one, two], requested: "chatgpt2").id == "chatgpt2")
         #expect(throws: RuntimeError.self) { try Runtime.loginTarget(in: [key], requested: nil) }
@@ -182,11 +185,8 @@ struct RuntimeTests {
 
     @Test("完整登入：印出網址和代碼，登入完成後 token 存進代理人資料夾")
     func logsIn() async throws {
-        let models = #"[{"model":"claude-test","api":"anthropic"}]"#
-        let config =
-            #"{"providers":[{"id":"mixroute","baseURL":"https://x","models":"# + models + #"},"#
-            + #"{"id":"chatgpt","auth":"chatgpt","models":[{"model":"gpt","api":"openai"}]}],"#
-            + #""channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}"#
+        let config = Self.config(
+            moreProviders: #",{"id":"chatgpt","auth":"chatgpt","model":"gpt","api":"openai"}"#)
         try await withAgent(config: config) { cwd in
             let transport = FakeTransport(replies: [
                 .json(#"{"device_auth_id":"D1","user_code":"ABCD-1234","interval":1}"#),
@@ -213,7 +213,7 @@ struct RuntimeTests {
     @Test("有 provider 還沒登入時，啟動照樣成功，但提醒要登入")
     func remindsToLogin() async throws {
         let config =
-            #"{"providers":[{"id":"chatgpt","auth":"chatgpt","models":[{"model":"gpt","api":"openai"}]}],"#
+            #"{"providers":[{"id":"chatgpt","auth":"chatgpt","model":"gpt","api":"openai"}],"#
             + #""channel":{"id":"telegram","settings":{"allowedUserIds":"42"}}}"#
         try await withAgent(config: config) { cwd in
             let launch = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
@@ -266,7 +266,7 @@ struct RuntimeTests {
 
     @Test("不認識的 api 會報錯")
     func rejectsUnknownAPI() async throws {
-        try await withAgent(config: Self.config(models: #"[{"model":"m","api":"nope"}]"#)) { cwd in
+        try await withAgent(config: Self.config(model: #""model":"m","api":"nope""#)) { cwd in
             await #expect(throws: UnknownComponent.self) {
                 _ = try await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
             }
@@ -326,7 +326,7 @@ struct RuntimeTests {
 
     @Test("設定壞掉而起不來時不會留下鎖")
     func releasesLockWhenPrepareFails() async throws {
-        try await withAgent(config: Self.config(models: #"[{"model":"m","api":"nope"}]"#)) { cwd in
+        try await withAgent(config: Self.config(model: #""model":"m","api":"nope""#)) { cwd in
             _ = try? await Runtime.prepare(agent: "demo", cwd: cwd, logger: .silent)
             #expect(!FileManager.default.fileExists(atPath: cwd + "/.judge/demo/judge.pid"))
         }

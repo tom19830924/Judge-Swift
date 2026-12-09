@@ -53,7 +53,10 @@ struct ResumeCommand: ChatCommand {
         }
         do {
             let session = try await context.conversations.switchTo(info, chatID: context.chatID)
-            await context.reply("已切換到：\(session.label)")
+            // 服務商跟著換成這段對話最後用的那家
+            await context.models.follow(session.history, chatID: context.chatID)
+            let current = await context.models.current(chatID: context.chatID).label
+            await context.reply("已切換到：\(session.label)\n服務商：\(current)")
         } catch {
             await context.reply("讀不到這段對話：\(error.readableMessage)")
         }

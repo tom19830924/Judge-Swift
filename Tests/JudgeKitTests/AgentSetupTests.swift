@@ -110,8 +110,7 @@ struct AgentSetupTests {
             let paths = try AgentPaths(home: cwd + "/.judge", name: "demo")
             #expect(!AgentSetup.needsSetup(paths))
             try FileManager.default.createDirectory(atPath: paths.dir, withIntermediateDirectories: true)
-            let model = #"{"model":"c","api":"anthropic"}"#
-            let provider = #"{"id":"m","baseURL":"https://x","models":["# + model + "]}"
+            let provider = #"{"id":"m","baseURL":"https://x","model":"c","api":"anthropic"}"#
             let config = #"{"providers":["# + provider + #"],"channel":{"id":"telegram"}}"#
             try config.write(toFile: paths.config, atomically: true, encoding: .utf8)
             #expect(!AgentSetup.needsSetup(paths))

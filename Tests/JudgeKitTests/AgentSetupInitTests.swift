@@ -68,37 +68,45 @@ struct AgentSetupInitTests {
         return result
     }
 
-    @Test("網址 → key（刪掉那則）→ 勾選模型 → 完成，第一個勾的是預設")
+    @Test("網址 → key（刪掉那則）→ 從清單選一個模型，看名稱判斷 API")
     func happyPath() async throws {
         var flow = flow()
         let messenger = Messenger()
         _ = await run(
             &flow, [typed("/init"), typed("https://api.mixroute.ai/v1/"), typed("sk-1", id: 7)], messenger)
         #expect(await messenger.deleted == [7])
-        // 清單排序後是 claude、gemini、gpt；勾選清單是送出的第 4 則（編號 103）
+        // 清單照名稱排序：claude、gemini、gpt
         let list = try #require(await messenger.sent.last)
-        #expect(list.markup?.rows.first?.first?.text == "☐ claude-opus-5")
+        #expect(list.markup?.rows.map { $0.map(\.text) } == [["claude-opus-5"], ["gemini-4"], ["gpt-6"]])
 
-        let result = await run(
-            &flow,
-            [
-                pressed("#init:m:t2", on: list.id), pressed("#init:m:t0", on: list.id),
-                pressed("#init:m:done", on: list.id),
-            ],
-            messenger)
-        let done = try #require(result)
+        let done = try #require(await run(&flow, [pressed("#init:m:c2", on: list.id)], messenger))
         #expect(done.provider.id == "mixroute")
         #expect(done.provider.baseURL == "https://api.mixroute.ai")
-        #expect(done.provider.models.map(\.model) == ["gpt-6", "claude-opus-5"])
-        #expect(done.provider.models.map(\.api) == ["openai", "anthropic"])
+        #expect(done.provider.model == Config.ModelEntry(model: "gpt-6", api: "openai"))
         #expect(done.keyName == "MIXROUTE_API_KEY")
         #expect(done.key == "sk-1")
-        #expect(done.summary.contains("gpt-6（預設）"))
-        // 勾選時原地改寫同一則，完成時收掉按鈕
+        #expect(done.summary.contains("模型：gpt-6"))
+        // 選定後把清單那則改成結果、收掉按鈕
         let edits = await messenger.edits
-        #expect(edits.allSatisfy { $0.id == list.id })
+        #expect(edits.map(\.id) == [list.id])
+        #expect(edits.last?.text == "已選擇：gpt-6")
         #expect(edits.last?.markup == .empty)
-        #expect(await messenger.answered.count == 3)
+        #expect(flow.step == .idle)
+    }
+
+    @Test("模型多就分頁，換頁時原地改寫同一則；舊訊息上的按鈕不理")
+    func pages() async throws {
+        var flow = flow(models: (1...10).map { "gpt-\($0)" })
+        let messenger = Messenger()
+        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], messenger)
+        let list = try #require(await messenger.sent.last)
+        #expect(list.text.contains("第 1/2 頁"))
+        _ = await run(&flow, [pressed("#init:m:p1", on: list.id)], messenger)
+        let edit = try #require(await messenger.edits.last)
+        #expect(edit.id == list.id)
+        #expect(edit.text.contains("第 2/2 頁"))
+        _ = await run(&flow, [pressed("#init:m:c0", on: 1)], messenger)
+        #expect(await messenger.edits.count == 1)
     }
 
     @Test("沒打 /init 時說明怎麼開始；不是主人的訊息不理")
@@ -131,30 +139,17 @@ struct AgentSetupInitTests {
         #expect(await messenger.deleted == [3, 4])
     }
 
-    @Test("一個都沒勾就按完成會提醒；舊訊息上的按鈕不理")
-    func requiresSelection() async throws {
-        var flow = flow()
-        let messenger = Messenger()
-        _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], messenger)
-        let list = try #require(await messenger.sent.last)
-        #expect(await run(&flow, [pressed("#init:m:done", on: list.id)], messenger) == nil)
-        #expect(await messenger.edits.last?.text.contains("至少要勾一個模型") == true)
-        _ = await run(&flow, [pressed("#init:m:t0", on: 1)], messenger)
-        #expect(await messenger.edits.count == 1)
-    }
-
-    @Test("名稱看不出 API 的模型，完成後逐一問")
+    @Test("名稱看不出 API 的模型，選定後再問要用哪種 API")
     func asksUnknownAPI() async throws {
-        var flow = flow(models: ["mystery", "claude-x"])
+        var flow = flow(models: ["mystery"])
         let messenger = Messenger()
         _ = await run(&flow, [typed("/init"), typed("https://x.ai"), typed("k")], messenger)
         let list = try #require(await messenger.sent.last)
-        _ = await run(
-            &flow, [pressed("#init:m:t1", on: list.id), pressed("#init:m:done", on: list.id)], messenger)
+        #expect(await run(&flow, [pressed("#init:m:c0", on: list.id)], messenger) == nil)
         let question = try #require(await messenger.sent.last)
         #expect(question.text.contains("「mystery」從名稱看不出"))
         let result = await run(&flow, [pressed("#init:api:gemini", on: question.id)], messenger)
-        #expect(result?.provider.models == [Config.ModelEntry(model: "mystery", api: "gemini")])
+        #expect(result?.provider.model == Config.ModelEntry(model: "mystery", api: "gemini"))
     }
 
     @Test("過程中隨時可以打 /init 重來")
@@ -177,8 +172,7 @@ struct AgentSetupInitTests {
         let config = Config(
             providers: [], channel: Config.Selection(id: "telegram", settings: ["allowedUserIds": "42"]))
         let provider = Config.Provider(
-            id: "mixroute", baseURL: "https://x.ai",
-            models: [Config.ModelEntry(model: "gpt-6", api: "openai")])
+            id: "mixroute", baseURL: "https://x.ai", model: Config.ModelEntry(model: "gpt-6", api: "openai"))
         try AgentSetup.save(
             InitResult(provider: provider, keyName: "MIXROUTE_API_KEY", key: "new"), paths: paths,
             config: config)

@@ -91,7 +91,7 @@ extension AgentSetup {
                 if let chatID = result.chatID {
                     _ = try? await client.send(chatID: chatID, text: result.summary, markup: nil)
                 }
-                logger.log("設定完成：\(result.provider.id)，\(result.provider.models.count) 個模型，切換成正常模式")
+                logger.log("設定完成：\(result.provider.id) / \(result.provider.model.model)，切換成正常模式")
                 // 跟 Telegram 確認到這一則為止都處理完了，正常模式從頭拿訊息時才不會再收到一次
                 _ = try? await client.getUpdates(offset: offset, timeout: 0)
                 return
@@ -140,19 +140,15 @@ struct InitResult: Equatable {
 
     /// 設定完成時給用戶看的摘要
     var summary: String {
-        let models = provider.models.enumerated().map { index, entry in
-            index == 0 ? "\(entry.model)（預設）" : entry.model
-        }
-        return """
-            設定完成，可以開始對話了。
-            服務商：\(provider.id)（\(provider.baseURL ?? "")）
-            模型：\(models.joined(separator: "、"))
-            之後可以用 /model 切換模型。
-            """
+        """
+        設定完成，可以開始對話了。
+        服務商：\(provider.id)（\(provider.baseURL ?? "")）
+        模型：\(provider.model.model)
+        """
     }
 }
 
-/// `/init` 在 Telegram 上的一問一答：網址 → API key → 勾選模型 → （判斷不出 API 的模型）選 API。
+/// `/init` 在 Telegram 上的一問一答：網址 → API key → 選一個模型 → （名稱看不出 API 時）選 API。
 ///
 /// 一次處理一筆 Telegram 更新，狀態留在 ``step``。設定完回傳 ``InitResult``，寫檔交給呼叫端。
 struct InitFlow {
@@ -160,14 +156,14 @@ struct InitFlow {
         case idle
         case askingURL
         case askingKey(url: String)
-        case choosing(url: String, key: String, list: TelegramChecklist, messageID: Int64)
-        case askingAPI(url: String, key: String, models: [String], apis: [String: String], messageID: Int64)
+        case choosing(url: String, key: String, picker: TelegramPicker, messageID: Int64)
+        case askingAPI(url: String, key: String, model: String, messageID: Int64)
     }
 
     var step = Step.idle
     var fetchModels: @Sendable (_ baseURL: String, _ key: String) async throws -> [String]
 
-    static let checklistPrefix = "#init:m:"
+    static let pickerPrefix = "#init:m:"
     static let apiPrefix = "#init:api:"
     static let apis = ["anthropic", "openai", "gemini"]
     static let askURL = "開始設定模型。\n先輸入服務商的網址，例如 https://api.mixroute.ai"
@@ -224,7 +220,7 @@ struct InitFlow {
             await say("已收到 key（訊息已刪除），正在取得模型清單…", to: chatID, messenger)
             await listModels(url: url, key: key, chatID: chatID, messenger: messenger)
         case .choosing:
-            await say("請用上面的按鈕勾選模型，選好按「完成」。", to: chatID, messenger)
+            await say("請用上面的按鈕選一個模型。", to: chatID, messenger)
         case .askingAPI:
             await say("請用上面的按鈕選 API。", to: chatID, messenger)
         }
@@ -240,9 +236,9 @@ struct InitFlow {
                 await say("\(url) 沒有列出任何模型。請重新輸入網址。", to: chatID, messenger)
                 return
             }
-            let list = TelegramChecklist(options: models, prefix: Self.checklistPrefix)
-            let messageID = await say(Self.choosingText(list), to: chatID, messenger, markup: list.markup)
-            step = .choosing(url: url, key: key, list: list, messageID: messageID ?? 0)
+            let picker = TelegramPicker(options: models, prefix: Self.pickerPrefix)
+            let messageID = await say(Self.choosingText(picker), to: chatID, messenger, markup: picker.markup)
+            step = .choosing(url: url, key: key, picker: picker, messageID: messageID ?? 0)
         } catch {
             if case HTTPError.status(let code, _) = error, code == 401 || code == 403 {
                 await say("這個 key 不能用（HTTP \(code)）。請重新輸入 API key。", to: chatID, messenger)
@@ -258,64 +254,47 @@ struct InitFlow {
         data: String, chatID: String, messageID: Int64, messenger: some SetupMessenger,
     ) async -> InitResult? {
         switch step {
-        case .choosing(let url, let key, var list, let current) where current == messageID:
-            switch list.handle(data) {
-            case .toggled, .paged:
-                step = .choosing(url: url, key: key, list: list, messageID: current)
+        case .choosing(let url, let key, var picker, let current) where current == messageID:
+            switch picker.handle(data) {
+            case .paged:
+                step = .choosing(url: url, key: key, picker: picker, messageID: current)
                 try? await messenger.edit(
-                    chatID: chatID, messageID: current, text: Self.choosingText(list), markup: list.markup)
-            case .done:
-                guard !list.chosen.isEmpty else {
-                    try? await messenger.edit(
-                        chatID: chatID, messageID: current,
-                        text: Self.choosingText(list) + "\n\n⚠️ 至少要勾一個模型。", markup: list.markup)
-                    return nil
-                }
+                    chatID: chatID, messageID: current, text: Self.choosingText(picker), markup: picker.markup
+                )
+            case .chosen(let model):
                 try? await messenger.edit(
-                    chatID: chatID, messageID: current,
-                    text: "已選擇的模型：\n" + list.chosen.joined(separator: "\n"), markup: .empty)
-                let guessed = list.chosen.reduce(into: [String: String]()) { apis, model in
-                    apis[model] = Self.guessAPI(model)
+                    chatID: chatID, messageID: current, text: "已選擇：\(model)", markup: .empty)
+                if let api = Self.guessAPI(model) {
+                    return finish(url: url, key: key, model: model, api: api, chatID: chatID)
                 }
-                return await resolveAPIs(
-                    url: url, key: key, models: list.chosen, apis: guessed, chatID: chatID, messenger)
+                let buttons = Self.apis.map {
+                    InlineKeyboardButton(text: $0, callbackData: Self.apiPrefix + $0)
+                }
+                let question = await say(
+                    "「\(model)」從名稱看不出要用哪種 API，請選一個：", to: chatID, messenger,
+                    markup: InlineKeyboardMarkup(oneButtonPerRow: buttons))
+                step = .askingAPI(url: url, key: key, model: model, messageID: question ?? 0)
             case nil:
                 break
             }
-        case .askingAPI(let url, let key, let models, var apis, let current) where current == messageID:
+        case .askingAPI(let url, let key, let model, let current) where current == messageID:
             let api = String(data.dropFirst(Self.apiPrefix.count))
-            guard data.hasPrefix(Self.apiPrefix), Self.apis.contains(api),
-                let model = models.first(where: { apis[$0] == nil })
-            else { return nil }
-            apis[model] = api
+            guard data.hasPrefix(Self.apiPrefix), Self.apis.contains(api) else { return nil }
             try? await messenger.edit(
                 chatID: chatID, messageID: current, text: "「\(model)」用 \(api)", markup: .empty)
-            return await resolveAPIs(
-                url: url, key: key, models: models, apis: apis, chatID: chatID, messenger)
+            return finish(url: url, key: key, model: model, api: api, chatID: chatID)
         default:
             break
         }
         return nil
     }
 
-    /// 還有判斷不出 API 的模型就問下一個；都有了就完成
-    mutating func resolveAPIs(
-        url: String, key: String, models: [String], apis: [String: String], chatID: String,
-        _ messenger: some SetupMessenger,
-    ) async -> InitResult? {
-        if let unknown = models.first(where: { apis[$0] == nil }) {
-            let buttons = Self.apis.map { InlineKeyboardButton(text: $0, callbackData: Self.apiPrefix + $0) }
-            let messageID = await say(
-                "「\(unknown)」從名稱看不出要用哪種 API，請選一個：", to: chatID, messenger,
-                markup: InlineKeyboardMarkup(oneButtonPerRow: buttons))
-            step = .askingAPI(url: url, key: key, models: models, apis: apis, messageID: messageID ?? 0)
-            return nil
-        }
+    /// 都問完了：組出設定結果，回到還沒開始的狀態
+    mutating func finish(url: String, key: String, model: String, api: String, chatID: String) -> InitResult {
         step = .idle
         let id = Self.providerID(from: url)
-        let entries = models.map { Config.ModelEntry(model: $0, api: apis[$0] ?? "openai") }
         return InitResult(
-            provider: Config.Provider(id: id, baseURL: url, models: entries),
+            provider: Config.Provider(id: id, baseURL: url, model: Config.ModelEntry(model: model, api: api)),
             keyName: ModelCatalog.keyName(for: id), key: key, chatID: chatID)
     }
 
@@ -328,10 +307,9 @@ struct InitFlow {
         try? await messenger.send(chatID: chatID, text: text, markup: markup)
     }
 
-    static func choosingText(_ list: TelegramChecklist) -> String {
-        var text = "勾選要用的模型（可以複選，第一個勾的是預設模型），選好按「完成」："
-        if list.pageCount > 1 { text += "\n第 \(list.page + 1)/\(list.pageCount) 頁" }
-        if !list.chosen.isEmpty { text += "\n已勾選：\(list.chosen.joined(separator: "、"))" }
+    static func choosingText(_ picker: TelegramPicker) -> String {
+        var text = "選擇要用的模型："
+        if picker.pageCount > 1 { text += "\n第 \(picker.page + 1)/\(picker.pageCount) 頁" }
         return text
     }
 

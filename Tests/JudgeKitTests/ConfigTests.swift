@@ -14,7 +14,7 @@ struct ConfigTests {
 
     /// 最小的合法設定，測別的欄位時拿來改
     static let minimal = #"""
-        {"providers":[{"id":"mixroute","baseURL":"https://x","models":[{"model":"m","api":"anthropic"}]}],
+        {"providers":[{"id":"mixroute","baseURL":"https://x","model":"m","api":"anthropic"}],
         "channel":{"id":"telegram","settings":{}}}
         """#
 
@@ -28,26 +28,45 @@ struct ConfigTests {
         return try #require(result)
     }
 
-    @Test("讀得出 providers、模型和 channel 設定，模型的其他欄位都是參數")
+    /// 只換 providers 那一段的設定檔
+    func config(providers: String) -> String {
+        #"{"providers":"# + providers + #","channel":{"id":"telegram","settings":{}}}"#
+    }
+
+    /// 預期讀取會失敗，回傳錯誤訊息
+    func loadError(_ json: String) -> String? {
+        do {
+            _ = try load(json)
+            Issue.record("應該要丟錯：\(json)")
+            return nil
+        } catch let error as RuntimeError {
+            return error.message
+        } catch {
+            Issue.record("錯誤型別不對：\(error)")
+            return nil
+        }
+    }
+
+    @Test("每個服務商一個模型：model、api 和服務商的欄位寫在同一層，其他欄位都是模型的參數")
     func loadsConfig() throws {
         let config = try load(
             #"""
-            {"providers":[{"id":"mixroute","baseURL":"https://api.mixroute.ai","models":[
-              {"model":"claude-opus-5","api":"anthropic","thinking":true,"effort":"high"},
-              {"model":"gpt-6.1-sol","api":"openai"}]}],
+            {"providers":[
+              {"id":"mixroute","baseURL":"https://api.mixroute.ai","model":"gpt-6.1-sol","api":"openai","effort":"medium"},
+              {"id":"linkai","baseURL":"https://linkai.llc","model":"claude-opus-5","api":"anthropic","thinking":false}],
             "channel":{"id":"telegram","settings":{"allowedUserIds":"1"}}}
             """#)
-        let provider = try #require(config.providers.first)
-        #expect(provider.id == "mixroute")
-        #expect(provider.baseURL == "https://api.mixroute.ai")
-        #expect(provider.models.map(\.model) == ["claude-opus-5", "gpt-6.1-sol"])
-        #expect(provider.models[0].api == "anthropic")
-        #expect(provider.models[0].options == ["thinking": true, "effort": "high"])
-        #expect(provider.models[1].options.isEmpty)
+        #expect(config.providers.map(\.id) == ["mixroute", "linkai"])
+        let mixroute = config.providers[0]
+        #expect(mixroute.baseURL == "https://api.mixroute.ai")
+        #expect(
+            mixroute.model
+                == Config.ModelEntry(model: "gpt-6.1-sol", api: "openai", options: ["effort": "medium"]))
+        #expect(config.providers[1].model.options == ["thinking": false])
         #expect(config.channel.settings["allowedUserIds"] == "1")
     }
 
-    @Test("寫出去再讀回來內容一樣")
+    @Test("寫出去再讀回來內容一樣，模型的欄位跟服務商寫在同一層")
     func roundTrip() throws {
         try withTempDir { dir in
             let path = dir + "/config.json"
@@ -55,79 +74,48 @@ struct ConfigTests {
                 providers: [
                     .init(
                         id: "mixroute", baseURL: "https://x",
-                        models: [.init(model: "m", api: "anthropic", options: ["thinking": true])])
+                        model: .init(model: "m", api: "anthropic", options: ["thinking": true]))
                 ],
                 channel: .init(id: "telegram", settings: ["allowedUserIds": "1"]))
             try config.save(to: path)
             #expect(try Config.load(from: path) == config)
-            // 會有人打開來讀：網址的 / 不能寫成 \/
             let text = try String(contentsOfFile: path, encoding: .utf8)
+            #expect(text.contains(#""model" : "m""#))
+            #expect(text.contains(#""thinking" : true"#))
+            // 會有人打開來讀：網址的 / 不能寫成 \/
             #expect(text.contains(#""baseURL" : "https://x""#))
             #expect(!text.contains(#"\/"#))
         }
     }
 
-    @Test("模型少了 model 或 api 就報錯")
+    @Test("服務商少了 model 或 api 就報錯，訊息指出是哪個服務商")
     func requiresModelAndAPI() {
-        for broken in [#"{"api":"anthropic"}"#, #"{"model":"m"}"#] {
-            let json =
-                #"{"providers":[{"id":"p","baseURL":"https://x","models":["# + broken
-                + #"]}],"channel":{"id":"telegram","settings":{}}}"#
-            #expect(throws: RuntimeError.self) { try load(json) }
+        for fields in [#""api":"anthropic""#, #""model":"m""#] {
+            let message = loadError(config(providers: #"[{"id":"p","baseURL":"https://x","# + fields + "}]"))
+            #expect(message?.contains("p ") == true || message?.contains("p 的") == true)
         }
     }
 
-    @Test("providers 是空的、id 重複、或 provider 沒有模型都報錯")
+    @Test("providers 是空的、或 id 重複都報錯")
     func rejectsBadProviders() {
-        let model = #"{"model":"m","api":"anthropic"}"#
-        let cases = [
-            #"[]"#,
-            #"[{"id":"p","baseURL":"https://x","models":[\#(model)]},{"id":"p","baseURL":"https://y","models":[\#(model)]}]"#,
-            #"[{"id":"p","baseURL":"https://x","models":[]}]"#,
-        ]
-        for providers in cases {
-            let json = #"{"providers":"# + providers + #","channel":{"id":"telegram","settings":{}}}"#
-            do {
-                _ = try load(json)
-                Issue.record("應該要丟錯：\(providers)")
-            } catch let error as RuntimeError {
-                #expect(error.message.contains("providers"))
-            } catch {
-                Issue.record("錯誤型別不對：\(error)")
-            }
+        let provider = #"{"id":"p","baseURL":"https://x","model":"m","api":"anthropic"}"#
+        for providers in ["[]", "[\(provider),\(provider)]"] {
+            #expect(loadError(config(providers: providers))?.contains("providers") == true)
         }
     }
 
     @Test("用 ChatGPT 登入的 provider 可以不寫 baseURL；用 key 的一定要寫；auth 只認得 chatgpt")
     func validatesAuth() throws {
         let chatGPT = try load(
-            #"""
-            {"providers":[{"id":"chatgpt","auth":"chatgpt","models":[{"model":"gpt","api":"openai"}]}],
-            "channel":{"id":"telegram","settings":{}}}
-            """#)
+            config(providers: #"[{"id":"chatgpt","auth":"chatgpt","model":"gpt","api":"openai"}]"#))
         #expect(chatGPT.providers[0].usesChatGPTLogin)
         #expect(chatGPT.providers[0].baseURL == nil)
 
-        let noURL =
-            #"{"providers":[{"id":"p","models":[{"model":"m","api":"anthropic"}]}],"channel":{"id":"telegram","settings":{}}}"#
-        #expect(throws: RuntimeError.self) { try load(noURL) }
-        let badAuth =
-            #"{"providers":[{"id":"p","auth":"oauth","models":[{"model":"m","api":"openai"}]}],"channel":{"id":"telegram","settings":{}}}"#
-        #expect(throws: RuntimeError.self) { try load(badAuth) }
-    }
-
-    @Test("舊格式的設定檔直接講怎麼改")
-    func explainsOldFormat() {
-        let json =
-            #"{"provider":{"id":"mixroute","settings":{"model":"m"}},"channel":{"id":"telegram","settings":{}}}"#
-        do {
-            _ = try load(json)
-            Issue.record("應該要丟錯")
-        } catch let error as RuntimeError {
-            #expect(error.message.contains("舊格式"))
-            #expect(error.message.contains("providers"))
-        } catch {
-            Issue.record("錯誤型別不對：\(error)")
+        #expect(throws: RuntimeError.self) {
+            try load(config(providers: #"[{"id":"p","model":"m","api":"anthropic"}]"#))
+        }
+        #expect(throws: RuntimeError.self) {
+            try load(config(providers: #"[{"id":"p","auth":"oauth","model":"m","api":"openai"}]"#))
         }
     }
 

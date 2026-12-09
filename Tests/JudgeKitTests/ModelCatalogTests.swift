@@ -8,28 +8,54 @@ import Testing
 @Suite("模型清單")
 struct ModelCatalogTests {
     func provider(
-        _ id: String = "mixroute", models: [Config.ModelEntry] = [.init(model: "claude-a", api: "anthropic")],
+        _ id: String = "mixroute", model: Config.ModelEntry = .init(model: "claude-a", api: "anthropic"),
     ) -> Config.Provider {
-        Config.Provider(id: id, baseURL: "https://x", models: models)
+        Config.Provider(id: id, baseURL: "https://x", model: model)
     }
 
-    @Test("照設定檔建出所有模型，第一個 provider 的第一個是預設")
+    @Test("照設定檔建出每個服務商，一家一個，第一個是第一次用的")
     func buildsInOrder() throws {
         let catalog = try ModelCatalog.build(
             providers: [
-                provider(models: [
-                    .init(model: "claude-a", api: "anthropic"), .init(model: "claude-b", api: "anthropic"),
-                ]),
-                provider("anthropic", models: [.init(model: "claude-c", api: "anthropic")]),
+                provider(model: .init(model: "gpt-a", api: "openai")),
+                provider("linkai", model: .init(model: "claude-c", api: "anthropic")),
             ],
-            secrets: ["MIXROUTE_API_KEY": "K1", "ANTHROPIC_API_KEY": "K2"])
-        #expect(
-            catalog.options.map(\.label) == [
-                "mixroute / claude-a", "mixroute / claude-b", "anthropic / claude-c",
-            ])
-        #expect(catalog.defaultOption.label == "mixroute / claude-a")
-        #expect(catalog.options.map(\.provider) == ["mixroute", "mixroute", "anthropic"])
-        #expect(catalog.secretKeys == ["MIXROUTE_API_KEY", "ANTHROPIC_API_KEY"])
+            secrets: ["MIXROUTE_API_KEY": "K1", "LINKAI_API_KEY": "K2"])
+        #expect(catalog.options.map(\.label) == ["mixroute / gpt-a", "linkai / claude-c"])
+        #expect(catalog.defaultOption.label == "mixroute / gpt-a")
+        #expect(catalog.secretKeys == ["MIXROUTE_API_KEY", "LINKAI_API_KEY"])
+    }
+
+    /// 兩家服務商的選擇，對話紀錄裡的回覆用 `reply(from:)` 造
+    func selection() throws -> ModelSelection {
+        ModelSelection(
+            catalog: try ModelCatalog.build(
+                providers: [provider(), provider("linkai")],
+                secrets: ["MIXROUTE_API_KEY": "K", "LINKAI_API_KEY": "K"]))
+    }
+
+    func reply(from provider: String) -> Message {
+        Message(role: .assistant, content: [.text("好")], provider: provider, model: "m")
+    }
+
+    @Test("跟著對話紀錄：用最後一則模型回覆的服務商，用戶訊息不算")
+    func followsLastReply() async throws {
+        let models = try selection()
+        await models.follow([reply(from: "mixroute"), reply(from: "linkai"), .user("再來")], chatID: "1")
+        #expect(await models.current(chatID: "1").provider == "linkai")
+        // 別的聊天室不受影響
+        #expect(await models.current(chatID: "2").provider == "mixroute")
+    }
+
+    @Test("還沒有回覆、或那家服務商已經不在設定檔裡，就用第一個")
+    func followsFallsBackToFirst() async throws {
+        let models = try selection()
+        await models.select(1, chatID: "1")
+        await models.follow([.user("嗨")], chatID: "1")
+        #expect(await models.current(chatID: "1").provider == "mixroute")
+        await models.select(1, chatID: "1")
+        await models.follow([reply(from: "removed")], chatID: "1")
+        #expect(await models.current(chatID: "1").provider == "mixroute")
     }
 
     @Test("key 的名稱是 id 轉大寫加 _API_KEY，非英數換成底線")
@@ -55,7 +81,7 @@ struct ModelCatalogTests {
         let entry = Config.ModelEntry(model: "claude-a", api: "anthropic", options: ["thinkng": true])
         #expect(throws: UnknownSettings.self) {
             _ = try ModelCatalog.build(
-                providers: [provider(models: [entry])], secrets: ["MIXROUTE_API_KEY": "K"])
+                providers: [provider(model: entry)], secrets: ["MIXROUTE_API_KEY": "K"])
         }
     }
 
@@ -65,7 +91,7 @@ struct ModelCatalogTests {
         let catalog = try ModelCatalog.build(
             providers: [
                 Config.Provider(
-                    id: "chatgpt-test", auth: "chatgpt", models: [.init(model: "gpt", api: "openai")])
+                    id: "chatgpt-test", auth: "chatgpt", model: .init(model: "gpt", api: "openai"))
             ],
             secrets: [:], authDirectory: directory)
         let client = try #require(catalog.defaultOption.client as? OpenAIModel)
@@ -82,7 +108,7 @@ struct ModelCatalogTests {
             _ = try ModelCatalog.build(
                 providers: [
                     Config.Provider(
-                        id: "chatgpt", auth: "chatgpt", models: [.init(model: "c", api: "anthropic")])
+                        id: "chatgpt", auth: "chatgpt", model: .init(model: "c", api: "anthropic"))
                 ],
                 secrets: [:], authDirectory: NSTemporaryDirectory())
         }
@@ -92,7 +118,7 @@ struct ModelCatalogTests {
     func passesOptions() throws {
         let entry = Config.ModelEntry(model: "claude-a", api: "anthropic", options: ["thinking": true])
         let catalog = try ModelCatalog.build(
-            providers: [provider(models: [entry])], secrets: ["MIXROUTE_API_KEY": "K"])
+            providers: [provider(model: entry)], secrets: ["MIXROUTE_API_KEY": "K"])
         let client = try #require(catalog.defaultOption.client as? AnthropicModel)
         #expect(client.thinking == true)
     }

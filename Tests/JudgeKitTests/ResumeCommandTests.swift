@@ -55,6 +55,35 @@ struct ResumeCommandTests {
         #expect(await model.requests[2].messages.untagged == [.user("甲"), .assistant("一"), .user("丙")])
     }
 
+    @Test("/resume 切回舊對話時，服務商換成那段對話最後用的；/new 沿用現在的")
+    func resumeFollowsProvider() async throws {
+        let clock = StepClock()
+        let store = try await SessionStore(path: ":memory:", now: clock.read)
+        let mixroute = FakeModel(provider: "mixroute", replies: [.text("一"), .text("三")])
+        let linkai = FakeModel(provider: "linkai", replies: [.text("二")])
+        let channel = FakeChannel()
+        let agent = Agent(
+            models: ModelSelection(
+                catalog: ModelCatalog(options: [
+                    ModelOption(client: mixroute, api: "anthropic"),
+                    ModelOption(client: linkai, api: "anthropic"),
+                ])),
+            channel: channel, store: store, logger: .silent
+        ) { "系統提示" }
+
+        await send(agent, "甲")  // 第一次用：第一家 mixroute
+        await send(agent, "/providers 2")
+        await send(agent, "/new")
+        clock.advance(60)
+        await send(agent, "乙")  // /new 沿用現在的 linkai
+        #expect(await linkai.requests.count == 1)
+
+        await send(agent, "/resume 2")  // 切回「甲」，它最後是 mixroute 回的
+        #expect(await channel.sentTexts.contains { $0.contains("服務商：mixroute") })
+        await send(agent, "丙")
+        #expect(await mixroute.requests.count == 2)
+    }
+
     @Test("/resume 給不存在的編號會講清楚")
     func resumeRejectsBadNumber() async throws {
         let store = try await SessionStore(path: ":memory:")

@@ -1,49 +1,47 @@
 # 多模型切換：設定檔與資料表設計
 
-2026-12-08 定案。目標是同一段對話裡可以一輪換一個模型，而且不同的模型可以來自不同的閘道和 API 格式，換完上下文還接得上。背景見 `docs/model-switching.md`，三家 API 的實際格式見 `docs/api/`。
+2026-12-08 定案，2026-12-09 設定檔改成一個服務商一個模型。目標是同一段對話裡可以一輪換一個模型，而且不同的模型可以來自不同的閘道和 API 格式，換完上下文還接得上。背景見 `docs/model-switching.md`，三家 API 的實際格式見 `docs/api/`。
 
 ## 設定檔
 
-`config.json` 的 `provider` 改成 `providers` 陣列。一個 provider 代表一個閘道（一組網址加一把 key），底下列可以用的模型，每個模型帶自己的參數：
+2026-12-09 改成「一個服務商一個模型」。`providers` 陣列的每一項是一個服務商（一組網址加一把 key），加上它**現在用的那一個模型**和模型的參數，都寫在同一層：
 
 ```json
 {
   "providers": [
-    {
-      "id": "mixroute",
-      "baseURL": "https://api.mixroute.ai",
-      "models": [
-        { "model": "claude-opus-5", "api": "anthropic", "thinking": true, "effort": "high" },
-        { "model": "gpt-6.1-sol", "api": "openai", "effort": "high" },
-        { "model": "gemini-4-argon", "api": "gemini" }
-      ]
-    }
+    { "id": "mixroute", "baseURL": "https://api.mixroute.ai",
+      "model": "gpt-6.1-sol", "api": "openai", "effort": "medium" },
+    { "id": "linkai", "baseURL": "https://linkai.llc",
+      "model": "claude-opus-5", "api": "anthropic", "thinking": false }
   ],
   "channel": { "id": "telegram", "settings": { "allowedUserIds": "…" } },
   "maxSteps": 30
 }
 ```
 
-- **`id`**：provider 的名稱，要唯一。資料庫記錄「這則是誰產生的」用的就是它。
+- **`id`**：服務商的名稱，要唯一。資料庫記錄「這則是誰產生的」用的就是它，判斷「現在用哪一家」也靠它。
 - **key**：照 `id` 去 `.env` 找 `<ID 大寫>_API_KEY`，例如 `MIXROUTE_API_KEY`。
-- **`api`**：這個模型走哪種 API 格式，每個模型都要明寫，不從模型名稱推。名稱不可靠：同一個模型在不同閘道名稱不同，同一個模型也可能有好幾種端點。pi 也是每個模型明寫 `api`。可以填：
+- **`model`**：這個服務商現在用的模型。要換模型就是改這一欄（之後由 `/models` 改）；要用別家的模型就換服務商。
+- **`api`**：這個模型走哪種 API 格式，一定要明寫，不從模型名稱推。名稱不可靠：同一個模型在不同閘道名稱不同，閘道也可以替模型取任何別名。pi 也是每個模型明寫 `api`。用 `/init` 設定時由程式判斷（判斷不出來就問用戶）後寫進來，用戶不用自己填。可以填：
   - `anthropic`：`/v1/messages`
   - `openai`：`/v1/responses`
   - `gemini`：`/v1/models/{model}:generateContent`。mixroute 要用 `/v1`，它的 `/v1beta` 會出錯；之後接 Google 官方時再看要不要讓版本可以設定。
   - `openai-compatible`：`/v1/chat/completions`。名稱先保留，**這次不實作**，填了會在啟動時報「還不支援」。理由見 HANDOFF：通用端點送不回推理。
-- **其他參數**（`thinking`、`effort`…）：各 `api` 能填的不同，填錯或填了不認得的 key 都在啟動時報錯。
-- **預設模型**：第一個 provider 的第一個模型，不另外設欄位。
+- **其他欄位**（`thinking`、`effort`…）：都是模型的參數。各 `api` 能填的不同，填錯或填了不認得的 key 都在啟動時報錯。
+- **沒有「現在用哪一家」的欄位**：從對話紀錄推回來，見下一節。
 
-## 換模型（/model）
+## 換服務商（/providers）
 
-模型跟著**聊天室**，只存在記憶體：
+現在用哪個服務商跟著**聊天室**，不寫進設定檔，從對話紀錄推回來：
 
-- **`/model`**：列出設定檔裡所有模型當按鈕，▶ 標目前用的。按下去等於送出 `/model 編號`，換掉這個聊天室目前用的模型。
+- **`/providers`**：列出設定檔裡的服務商當按鈕（按鈕上是「服務商 / 它現在用的模型」），▶ 標目前用的。按下去等於送出 `/providers 編號`。
 - **下一輪開始生效**：模型正在跑的時候，指令會排在那一輪後面，不會換到一半。
-- **跟對話段落無關**：換了之後，這個聊天室接下來的對話都用它，包括 `/new` 開的新對話和 `/resume` 切回去的舊對話，直到再換一次。
-- **重啟回到預設**：每個聊天室都回到設定檔的預設模型。
-- **`/status`**：顯示這個聊天室目前用的模型（從記憶體讀）。
-- **`/rename`**：請模型取名時，用這個聊天室目前的模型。
+- **冷啟動、`/resume`**：接回或切回的那段對話，往回找最後一則模型回覆（用戶訊息不算），用它的服務商（`ModelSelection.follow`）。
+- **`/new`**：沿用現在的。
+- **第一次用**（還沒有任何回覆）、或那家服務商已經從設定檔拿掉：用第一個。
+- **已知的取捨**：切換了但還沒聊就重啟，會回到原本那家（db 裡最後一則回覆還是它的）。用戶接受。
+- **`/status`**：顯示這個聊天室目前用的服務商和模型。
+- **`/rename`**：請模型取名時，用這個聊天室目前的服務商。
 
 ## 原則
 

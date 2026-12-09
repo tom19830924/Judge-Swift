@@ -224,7 +224,7 @@ public enum Runtime {
             lock: lock,
             // 啟動只報一行，確認跑起來了、用的是哪個代理人和預設模型
             banner: "Judge 已啟動：\(paths.name)（\(channelName) × \(catalog.defaultOption.label)，"
-                + "共 \(catalog.options.count) 個模型）\n工作目錄：\(cwd)"
+                + "共 \(catalog.options.count) 個服務商）\n工作目錄：\(cwd)"
                 + catalog.loginRequired.map {
                     "\n⚠️ \($0) 還沒登入，用到它的模型會失敗：judge login \(name) --provider \($0)"
                 }

@@ -8,7 +8,7 @@
 
 對話紀錄存在 SQLite，重啟會接回上次那段。`/new` 開新的一段，`/resume` 切回舊的。
 
-同一段對話裡可以一輪換一個模型（`/model`），Claude、GPT、Gemini 之間來回換，上下文都接得上。
+同一段對話裡可以一輪換一個服務商（`/providers`），Claude、GPT、Gemini 之間來回換，上下文都接得上。
 
 ## 跑起來
 
@@ -34,11 +34,16 @@ swift run judge run <代理人名稱>   # 只有一個代理人時可以省略�
     {
       "id": "mixroute",
       "baseURL": "https://api.mixroute.ai",
-      "models": [
-        { "model": "claude-opus-5", "api": "anthropic", "thinking": true, "effort": "high" },
-        { "model": "gpt-6.1-sol", "api": "openai", "effort": "high" },
-        { "model": "gemini-4-argon", "api": "gemini" }
-      ]
+      "model": "gpt-6.1-sol",
+      "api": "openai",
+      "effort": "medium"
+    },
+    {
+      "id": "linkai",
+      "baseURL": "https://linkai.llc",
+      "model": "claude-opus-5",
+      "api": "anthropic",
+      "thinking": false
     }
   ],
   "channel": { "id": "telegram", "settings": { "allowedUserIds": "123456789" } },
@@ -46,12 +51,14 @@ swift run judge run <代理人名稱>   # 只有一個代理人時可以省略�
 }
 ```
 
-- `providers`：一個 provider 是一個閘道（網址加一把 key）。key 照 `id` 去 `.env` 找
-  `<ID 大寫>_API_KEY`，例如 `MIXROUTE_API_KEY`。
-- `models`：這個閘道上可以用的模型。**第一個 provider 的第一個模型是預設**，其他的用 `/model` 換。
+- `providers`：一個 provider 是一個服務商（網址加一把 key），加上它現在用的**一個**模型。`id` 不能重複。
+  key 照 `id` 去 `.env` 找 `<ID 大寫>_API_KEY`，例如 `MIXROUTE_API_KEY`。
+- 現在用哪個服務商不寫在這裡，從對話紀錄推回來：接回對話、`/resume` 切回舊對話時用那段最後一則回覆的服務商，
+  `/new` 沿用現在的，第一次用（或那家已經拿掉）用第一個。用 `/providers` 換服務商。
+- `model`：這個服務商現在用的模型。
 - `auth`（可省略）：寫 `"chatgpt"` 就改用 ChatGPT 帳號（月費訂閱）登入，不用 key、`baseURL` 也可以省略，
-  模型的 `api` 填 `openai`。登入見下面的「ChatGPT 訂閱」。
-- `api`：這個模型走哪種 API 格式，每個模型都要寫：
+  `api` 填 `openai`。登入見下面的「ChatGPT 訂閱」。
+- `api`：這個模型走哪種 API 格式，一定要寫（用 `/init` 設定的話程式會自動判斷寫進來）：
   - `anthropic` — Anthropic Messages（`/v1/messages`）
   - `openai` — OpenAI Responses（`/v1/responses`）
   - `gemini` — Gemini 原生（`/v1/models/{model}:generateContent`）
@@ -77,7 +84,7 @@ swift run judge run <代理人名稱>   # 只有一個代理人時可以省略�
 沒有 OpenAI API key、只有 ChatGPT 月費訂閱的話，用帳號登入：
 
 ```json
-{ "id": "chatgpt", "auth": "chatgpt", "models": [{ "model": "gpt-6.1-sol", "api": "openai" }] }
+{ "id": "chatgpt", "auth": "chatgpt", "model": "gpt-6.1-sol", "api": "openai" }
 ```
 
 ```
@@ -165,8 +172,8 @@ brew untap tom/local
 
 - `/new` — 開新的一段對話，舊的留著
 - `/resume` — 列出最近 10 段，按按鈕切過去；也可以打 `/resume 2`
-- `/model` — 列出設定檔裡的模型，按按鈕換；也可以打 `/model 2`。換的是這個聊天室用的模型，
-  下一輪開始生效，`/new`、`/resume` 之後也沿用；只存在記憶體，重啟後回到預設
+- `/providers` — 列出設定檔裡的服務商（和它們現在用的模型），按按鈕換；也可以打 `/providers 2`。
+  下一輪開始生效，`/new` 之後沿用；`/resume` 和重啟後跟著那段對話最後用的服務商
 - `/rename` — 幫目前的對話取名，不帶名稱就由目前的模型取
 - `/status` — 目前用哪個模型、在哪一段對話
 

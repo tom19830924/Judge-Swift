@@ -2,7 +2,7 @@ import Foundation
 import Foundry
 import OpenAIKit
 
-/// 設定檔裡的一個模型，已經建好用戶端
+/// 設定檔裡的一個服務商和它現在用的模型，已經建好用戶端
 public struct ModelOption: Sendable {
     public var client: any ModelClient
     /// 設定檔裡的 api（anthropic、openai…）
@@ -15,13 +15,13 @@ public struct ModelOption: Sendable {
 
     public var provider: String { client.provider }
     public var model: String { client.model }
-    /// 給人看的名稱，`/model` 的按鈕和 `/status` 用
+    /// 給人看的名稱，切換清單的按鈕和 `/status` 用
     public var label: String { "\(provider) / \(model)" }
 }
 
-/// 設定檔裡所有可以用的模型。第一個 provider 的第一個模型是預設。
+/// 設定檔裡所有的服務商，每個一個選項（服務商加上它現在用的模型）。第一次用的時候用第一個。
 ///
-/// 啟動時就把每個模型的用戶端都建好：設定寫錯（少 key、參數打錯字、api 不認得）
+/// 啟動時就把每個用戶端都建好：設定寫錯（少 key、參數打錯字、api 不認得）
 /// 在啟動時就報出來，不要等到用戶切過去才失敗。
 public struct ModelCatalog: Sendable {
     /// 至少有一個
@@ -49,13 +49,13 @@ public struct ModelCatalog: Sendable {
 
     public var defaultOption: ModelOption { options[0] }
 
-    /// 照設定檔建出所有模型。
+    /// 照設定檔建出每個服務商的用戶端。
     /// - Parameters:
     ///   - providers: 設定檔的 providers
     ///   - secrets: .env 的內容
     ///   - authDirectory: ChatGPT 登入的 token 檔放在哪個資料夾（代理人資料夾）
     ///   - loginCommand: 還沒登入時要告訴用戶打的指令，參數是 provider id
-    /// - Returns: 照設定檔順序排好的模型清單
+    /// - Returns: 照設定檔順序排好的清單，一個服務商一個
     /// - Throws: 少 key（``MissingSettings``）、api 不認得或還不支援、參數不對
     public static func build(
         providers: [Config.Provider], secrets: [String: String], authDirectory: String? = nil,
@@ -83,14 +83,13 @@ public struct ModelCatalog: Sendable {
                 auth = .apiKey(apiKey)
             }
             let baseURL = provider.baseURL ?? (provider.usesChatGPTLogin ? OpenAIClient.chatGPTBaseURL : "")
-            for entry in provider.models {
-                let api = try Registry.api(id: entry.api)
-                let endpoint = ModelEndpoint(
-                    provider: provider.id, baseURL: baseURL, auth: auth, model: entry.model,
-                    options: try api.options.resolve(
-                        stored: entry.options, secrets: [:], owner: "\(provider.id) / \(entry.model)"))
-                options.append(ModelOption(client: try api.create(endpoint), api: entry.api))
-            }
+            let entry = provider.model
+            let api = try Registry.api(id: entry.api)
+            let endpoint = ModelEndpoint(
+                provider: provider.id, baseURL: baseURL, auth: auth, model: entry.model,
+                options: try api.options.resolve(
+                    stored: entry.options, secrets: [:], owner: "\(provider.id) / \(entry.model)"))
+            options.append(ModelOption(client: try api.create(endpoint), api: entry.api))
         }
         guard !options.isEmpty else { throw RuntimeError.message("設定檔裡沒有任何模型") }
         return ModelCatalog(options: options, secretKeys: keys, loginRequired: loginRequired)
@@ -109,10 +108,13 @@ public struct ModelCatalog: Sendable {
     }
 }
 
-/// 每個聊天室目前用哪個模型。只存在記憶體：重啟後每個聊天室都回到預設。
+/// 每個聊天室目前用哪個服務商。不寫進設定檔，從對話紀錄推回來：
 ///
-/// 模型跟著聊天室走，不跟著對話段落：換了之後 `/new` 開的新對話、`/resume` 切回去的舊對話
-/// 都用它，直到再換一次。對話裡每則訊息是誰產生的另外記在訊息上，不靠這裡。
+/// - 冷啟動接回對話、`/resume` 切回舊對話：用那段對話最後一則模型回覆的服務商（``follow(_:chatID:)``）
+/// - `/new`：沿用現在的
+/// - 第一次用（還沒有任何回覆）、或那家服務商已經從設定檔拿掉：用第一個
+///
+/// 已知的取捨：切換了但還沒聊就重啟，會回到原本那家（db 裡最後一則回覆還是它的）。
 public actor ModelSelection {
     public nonisolated let catalog: ModelCatalog
     private var chosen: [String: Int] = [:]
@@ -130,11 +132,17 @@ public actor ModelSelection {
         catalog.options[index(chatID: chatID)]
     }
 
-    /// 換掉這個聊天室的模型。位置不在清單裡就回 false，什麼都不改
+    /// 換掉這個聊天室的服務商。位置不在清單裡就回 false，什麼都不改
     @discardableResult
     public func select(_ index: Int, chatID: String) -> Bool {
         guard catalog.options.indices.contains(index) else { return false }
         chosen[chatID] = index
         return true
+    }
+
+    /// 照這段對話最後一則模型回覆的服務商切過去。沒有回覆、或那家已經不在設定檔裡，就用第一個
+    public func follow(_ history: [Message], chatID: String) {
+        let provider = history.last { $0.role == .assistant && $0.provider != nil }?.provider
+        chosen[chatID] = catalog.options.firstIndex { $0.provider == provider } ?? 0
     }
 }

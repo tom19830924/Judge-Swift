@@ -5,8 +5,8 @@ import Testing
 
 @testable import JudgeKit
 
-@Suite("/model")
-struct ModelCommandTests {
+@Suite("/providers")
+struct ProvidersCommandTests {
     let claude = FakeModel(
         provider: "mixroute", model: "claude", replies: [.text("我是 Claude"), .text("又是 Claude")])
     let gpt = FakeModel(provider: "mixroute", model: "gpt", replies: [.text("我是 GPT")])
@@ -27,20 +27,20 @@ struct ModelCommandTests {
         await agent.drain()
     }
 
-    @Test("/model 列出所有模型，▶ 標目前用的，按下去送出編號")
+    @Test("/providers 列出所有模型，▶ 標目前用的，按下去送出編號")
     func listsModels() async throws {
         let agent = try await makeAgent()
-        await send(agent, "/model")
+        await send(agent, "/providers")
         let buttons = try #require(await channel.sentButtons.last)
         #expect(buttons.map(\.label) == ["▶ mixroute / claude", "mixroute / gpt"])
-        #expect(buttons.map(\.payload) == ["/model 1", "/model 2"])
+        #expect(buttons.map(\.payload) == ["/providers 1", "/providers 2"])
     }
 
     @Test("換了之後下一輪用新的模型，歷史整段帶過去，回覆標上新的來源")
     func switchesBetweenTurns() async throws {
         let agent = try await makeAgent()
         await send(agent, "甲")
-        await send(agent, "/model 2")
+        await send(agent, "/providers 2")
         await send(agent, "乙")
 
         #expect(await channel.sentTexts.contains("已換成：mixroute / gpt，下一輪開始生效。"))
@@ -54,7 +54,7 @@ struct ModelCommandTests {
     @Test("模型跟著聊天室：開新對話也沿用，別的聊天室不受影響")
     func followsChatNotSession() async throws {
         let agent = try await makeAgent()
-        await send(agent, "/model 2")
+        await send(agent, "/providers 2")
         await send(agent, "/new")
         await send(agent, "乙")
         await send(agent, "丙", chatID: "2")
@@ -65,7 +65,7 @@ struct ModelCommandTests {
     @Test("/status 顯示這個聊天室目前的模型")
     func statusShowsCurrentModel() async throws {
         let agent = try await makeAgent()
-        await send(agent, "/model 2")
+        await send(agent, "/providers 2")
         await send(agent, "/status")
         #expect(await channel.sentTexts.last?.contains("mixroute / gpt") == true)
     }
@@ -73,9 +73,9 @@ struct ModelCommandTests {
     @Test("已經在用的、或不存在的編號講清楚")
     func reportsNoopAndBadNumbers() async throws {
         let agent = try await makeAgent()
-        await send(agent, "/model 1")
+        await send(agent, "/providers 1")
         #expect(await channel.sentTexts.last == "已經在用：mixroute / claude")
-        await send(agent, "/model 9")
+        await send(agent, "/providers 9")
         #expect(await channel.sentTexts.last?.contains("沒有編號 9") == true)
     }
 }
