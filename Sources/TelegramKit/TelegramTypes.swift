@@ -16,9 +16,12 @@ public struct TelegramChat: Decodable, Sendable, Hashable {
 
 public struct TelegramUser: Decodable, Sendable, Hashable {
     public var id: Int64
+    /// @ 後面的那個名字。bot 一定有；一般用戶可能沒設
+    public var username: String?
 
-    public init(id: Int64) {
+    public init(id: Int64, username: String? = nil) {
         self.id = id
+        self.username = username
     }
 }
 

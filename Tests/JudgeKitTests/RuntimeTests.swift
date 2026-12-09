@@ -140,19 +140,14 @@ struct RuntimeTests {
         }
     }
 
-    @Test("沒寫名稱、一個代理人都沒有時報錯（沒有 .judge、或 .judge 是空的都一樣）")
-    func reportsNoAgents() throws {
+    @Test("沒寫名稱、一個代理人都沒有時回 nil，交給初始化流程（沒有 .judge、或 .judge 是空的都一樣）")
+    func noAgentsMeansSetup() throws {
         let cwd = NSTemporaryDirectory() + "judge-no-agent-" + UUID().uuidString
         try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: cwd) }
-        #expect(throws: RuntimeError.self) { try Runtime.defaultAgent(cwd: cwd) }
+        #expect(try Runtime.defaultAgent(cwd: cwd) == nil)
         try FileManager.default.createDirectory(atPath: cwd + "/.judge", withIntermediateDirectories: true)
-        do {
-            _ = try Runtime.defaultAgent(cwd: cwd)
-            Issue.record("應該要丟錯")
-        } catch let error as RuntimeError {
-            #expect(error.message.contains("還沒有任何代理人"))
-        }
+        #expect(try Runtime.defaultAgent(cwd: cwd) == nil)
     }
 
     @Test("多打了參數就報錯，不要默默忽略")

@@ -40,6 +40,11 @@ public struct TelegramClient: Sendable {
         )
     }
 
+    /// 這個 bot 自己的資料。token 不對時 Telegram 回 401，所以也拿來檢查 token 能不能用。
+    public func getMe() async throws -> TelegramUser {
+        try await call("getMe", params: [:])
+    }
+
     /// 送一則訊息。超過長度上限會自動拆成多則，回傳每一則的結果。
     /// `replyMarkup` 的按鈕在拆成多則時只掛在最後一則，按鈕才會跟在完整內容的結尾。
     /// `disableNotification` 用在狀態回報這類訊息：照常顯示，但手機不會響。
@@ -80,6 +85,24 @@ public struct TelegramClient: Sendable {
         if let replyMarkup { params["reply_markup"] = replyMarkup.json }
         // 回傳可能是訊息也可能是 true（內容沒變時），兩種都不看
         let _: JSONValue = try await call("editMessageText", params: params)
+    }
+
+    /// 只換掉訊息底下的按鈕，文字不動。給空的就把按鈕收掉
+    public func editMessageReplyMarkup(
+        chatID: String, messageID: Int64, replyMarkup: InlineKeyboardMarkup,
+    ) async throws {
+        let params: [String: JSONValue] = [
+            "chat_id": .string(chatID),
+            "message_id": .int(Int(messageID)),
+            "reply_markup": replyMarkup.json,
+        ]
+        let _: JSONValue = try await call("editMessageReplyMarkup", params: params)
+    }
+
+    /// 刪掉一則訊息。私訊裡 bot 可以刪自己的訊息，也可以刪用戶傳來的（48 小時內）
+    public func deleteMessage(chatID: String, messageID: Int64) async throws {
+        let params: [String: JSONValue] = ["chat_id": .string(chatID), "message_id": .int(Int(messageID))]
+        let _: Bool = try await call("deleteMessage", params: params)
     }
 
     /// 顯示「正在輸入中」。效果只維持幾秒，要定期重送。

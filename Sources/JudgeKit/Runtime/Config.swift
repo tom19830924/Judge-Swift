@@ -145,9 +145,10 @@ public struct Config: Codable, Sendable, Equatable {
         return nil
     }
 
+    /// 寫成人看得懂的樣子：有縮排、欄位照字母排、網址的 `/` 不寫成 `\/`（這個檔案會有人打開來讀、手動改）
     public func save(to path: String) throws {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(self)
         try (data + Data("\n".utf8)).write(to: URL(fileURLWithPath: path))
     }

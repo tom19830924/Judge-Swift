@@ -14,6 +14,27 @@ struct TelegramClientTests {
 
     let okMessage = #"{"ok":true,"result":{"message_id":1}}"#
 
+    @Test("getMe 拿到 bot 自己的 id 和 username")
+    func getsMe() async throws {
+        let transport = FakeTransport(
+            json: #"{"ok":true,"result":{"id":7,"is_bot":true,"username":"judge_bot"}}"#)
+        let me = try await makeClient(transport).getMe()
+        #expect(me == TelegramUser(id: 7, username: "judge_bot"))
+        #expect(await transport.requests[0].url.path == "/botT/getMe")
+    }
+
+    @Test("刪除訊息、只換按鈕會打對應的 API")
+    func deletesAndEditsMarkup() async throws {
+        let transport = FakeTransport(json: #"{"ok":true,"result":true}"#)
+        let client = makeClient(transport)
+        try await client.deleteMessage(chatID: "100", messageID: 5)
+        try await client.editMessageReplyMarkup(chatID: "100", messageID: 6, replyMarkup: .empty)
+        #expect(await transport.requests[0].url.path == "/botT/deleteMessage")
+        #expect(try await transport.requestBody(0)["message_id"] == 5)
+        #expect(await transport.requests[1].url.path == "/botT/editMessageReplyMarkup")
+        #expect(try await transport.requestBody(1)["reply_markup"] == ["inline_keyboard": []])
+    }
+
     @Test("送訊息會打 sendMessage，帶上 chat_id 和內容")
     func sendsMessage() async throws {
         let transport = FakeTransport(json: okMessage)

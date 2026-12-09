@@ -123,7 +123,7 @@ Swift 版可以實際跑：Telegram 收訊息 → 模型（Anthropic、OpenAI Re
 - **一輪的分工**：`TurnRunner.run` 只管一輪的開始、結束和出錯；`runSteps` 的每一步都是
   「寫入新來的用戶訊息 → 送出 → 收到回覆、寫入 → 跑工具、寫入結果」，第一則訊息和中途插話走同一條路。
 - **指令**：`/new`、`/resume`、`/rename`、`/model`、`/status`，啟動時註冊成 Telegram 的指令選單。
-- **命令列**：`judge run [代理人]` 啟動（只有一個代理人時可以省略名稱，好幾個就要指定；一個都沒有目前是報錯，之後改成初始化流程）、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
+- **命令列**：`judge run [代理人]` 啟動（只有一個代理人時可以省略名稱，好幾個就要指定；一個都沒有時在終端機問 bot token、名稱和主人的 Telegram 帳號編號，建立 `.judge/<名稱>/` 後機器人上線；還沒設定模型的代理人進入設定模式，在 Telegram 打 `/init` 設定服務商網址、key、勾選模型，完成後直接切換成正常模式、不用重啟。初始化流程都在 `AgentSetup`（含 AgentSetup+Telegram.swift），勾選清單是 TelegramKit 的 `TelegramChecklist`）、`judge login <代理人> [--provider <id>]` 登入 ChatGPT、`judge help`。
   一律要寫動作，舊的 `judge <代理人>` 不再接受。Xcode 的 Arguments Passed On Launch 一列一個參數。
 - **工具**：讀檔、寫檔、改檔、跑指令、ask（inline 按鈕）。
 - **推理**：模型的 `thinking`（只有 anthropic）和 `effort`，不寫就不送、交給模型預設。

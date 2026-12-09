@@ -60,6 +60,10 @@ struct ConfigTests {
                 channel: .init(id: "telegram", settings: ["allowedUserIds": "1"]))
             try config.save(to: path)
             #expect(try Config.load(from: path) == config)
+            // 會有人打開來讀：網址的 / 不能寫成 \/
+            let text = try String(contentsOfFile: path, encoding: .utf8)
+            #expect(text.contains(#""baseURL" : "https://x""#))
+            #expect(!text.contains(#"\/"#))
         }
     }
 

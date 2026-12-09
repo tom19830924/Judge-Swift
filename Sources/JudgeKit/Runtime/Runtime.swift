@@ -43,7 +43,14 @@ public enum Runtime {
         case .help:
             output(usage(cwd: cwd))
         case .run(let agent):
-            try await run(agent: agent ?? defaultAgent(cwd: cwd), cwd: cwd, logger: logger)
+            // 沒寫名稱、資料夾裡也一個代理人都沒有：在終端機建立第一個，建好就上線
+            let name: String
+            if let chosen = try agent ?? defaultAgent(cwd: cwd) {
+                name = chosen
+            } else {
+                name = try await AgentSetup.terminal.run(cwd: cwd)
+            }
+            try await run(agent: name, cwd: cwd, logger: logger)
         case .login(let agent, let provider):
             try await login(agent: agent, provider: provider, cwd: cwd, output: output)
         }
@@ -106,23 +113,19 @@ public enum Runtime {
     }
 
     /// `judge run` 沒寫名稱時要啟動哪一個：資料夾裡剛好一個就用它，好幾個就在終端機讓用戶挑。
-    ///
-    /// 一個都沒有時，之後要改成進入初始化流程（在終端機問 bot token 和代理人名稱）；還沒做，先報錯說明。
     /// - Parameters:
     ///   - cwd: 執行位置，底下要有 `.judge`
     ///   - choose: 讓用戶從清單挑一個（標題、選項），預設是終端機選單；測試換成假的
-    /// - Returns: 要啟動的代理人名稱
-    /// - Throws: ``RuntimeError`` 如果一個代理人都沒有，或用戶沒有選
+    /// - Returns: 要啟動的代理人名稱；一個代理人都沒有時回 nil（要進入初始化流程）
+    /// - Throws: ``RuntimeError`` 如果用戶沒有選
     static func defaultAgent(
         cwd: String,
         choose: (_ title: String, _ options: [String]) throws -> String = TerminalMenu.choose,
-    ) throws -> String {
+    ) throws -> String? {
         let agents = (try? AgentPaths.resolveHome(cwd: cwd)).map { AgentPaths.listAgents(home: $0) } ?? []
         switch agents.count {
         case 0:
-            throw RuntimeError.message(
-                "這裡還沒有任何代理人：\(cwd)\n"
-                    + "要在 .judge/<代理人名稱>/ 放 config.json 和 .env（見 README），再打 judge run。")
+            return nil
         case 1:
             return agents[0]
         default:
@@ -135,6 +138,12 @@ public enum Runtime {
         cwd: String = FileManager.default.currentDirectoryPath,
         logger: Logger = .standard,
     ) async throws {
+        // 還沒設定模型的代理人，先交給初始化流程讓機器人上線；在 Telegram 設定完才回來，
+        // 接著往下用正常模式啟動，程式不用重啟
+        let paths = try AgentPaths(home: AgentPaths.resolveHome(cwd: cwd), name: agent)
+        if AgentSetup.needsSetup(paths) {
+            try await AgentSetup.serve(paths: paths, logger: logger)
+        }
         let launch = try await prepare(agent: agent, cwd: cwd, logger: logger)
         defer { launch.lock.release() }
         logger.log(launch.banner)
