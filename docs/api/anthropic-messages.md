@@ -1,6 +1,6 @@
 # Anthropic Messages API（`/v1/messages`）
 
-2026-12-08 經過 mixroute 實測，模型 `claude-opus-5-5`，非串流。下面的 JSON 都是實際送出和收到的內容，太長的簽章截短並標上原本的長度。
+2026-12-08 經過 mixroute 實測，模型 `claude-opus-5-5`，非串流。範例在 2026-12-09 改成三步迴圈重跑，模型是 Judge 實際在用的 `claude-opus-5`。下面的 JSON 都是實際送出和收到的內容，太長的簽章截短並標上原本的長度。
 
 ## 端點
 
@@ -26,28 +26,25 @@ Content-Type: application/json
 - `thinking`：推理設定。新模型用 `{"type": "adaptive", "display": "summarized"}`，由模型自己決定要不要推理；`display` 是 `summarized` 才看得到推理摘要。舊寫法 `{"type": "enabled", "budget_tokens": N}` 在新模型上會回 400。Opus 5.5 不能關推理。
 - `output_config.effort`：`low` / `medium` / `high` / `xhigh` / `max`，影響推理深度、工具呼叫次數和回答長度
 
-## 範例：兩步工具迴圈
+## 範例：三步工具迴圈
 
-題目要模型先查天氣、再做計算。第 1 次請求模型決定呼叫工具，第 2 次帶上工具結果，模型推理後回答。
+題目要模型先查台北、再查高雄（一次查一個），最後做計算。重點是簽章怎麼來回：
+
+1. 第 1 次回覆給了簽章 A
+2. 第 2 次請求把 A 原樣送回；第 2 次回覆給了簽章 B
+3. 第 3 次請求把 A、B 都原樣送回；第 3 次回覆給了簽章 C，回答完畢
+
+截短的簽章只顯示前 60 字，可以對照前後兩次是不是同一個。
 
 ### 第 1 次請求
 
+system 要模型每次呼叫工具前先想一下，所以三次回覆都有推理。
+
 ```json
 {
-  "model": "claude-opus-5-5",
+  "model": "claude-opus-5",
   "max_tokens": 4096,
-  "system": "你是一個簡潔的助理。需要資訊時使用工具。",
-  "messages": [
-    {
-      "role": "user",
-      "content": [
-        {
-          "type": "text",
-          "text": "查台北現在的氣溫，然後算出「氣溫的三次方除以 37 的餘數」，最後用一句話告訴我天氣和答案。"
-        }
-      ]
-    }
-  ],
+  "system": "你是一個簡潔的助理。需要資訊時使用工具，一次只查一個城市。每次呼叫工具之前，先簡短想一下下一步要做什麼。",
   "tools": [
     {
       "name": "get_weather",
@@ -72,24 +69,44 @@ Content-Type: application/json
   },
   "output_config": {
     "effort": "high"
-  }
+  },
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "先查台北的氣溫，再查高雄的氣溫，然後算出「兩地氣溫差的三次方除以 37 的餘數」，最後用一句話告訴我兩地天氣和答案。"
+        }
+      ]
+    }
+  ]
 }
 ```
 
 ### 第 1 次回覆
 
-模型沒有推理，直接呼叫工具（`thinking_tokens` 是 0）。adaptive 模式下推理是模型自己決定的。
+有推理：`thinking` 區塊帶推理摘要和**簽章 A**，後面接一小段文字和工具呼叫。
 
 ```json
 {
-  "model": "claude-opus-5-5",
-  "id": "msg_011ChotFdvKtXFeS6sopMFZv",
+  "model": "claude-opus-5",
+  "id": "msg_011ChqSrj3c3W9fe6iuUDjQQ",
   "type": "message",
   "role": "assistant",
   "content": [
     {
+      "type": "thinking",
+      "thinking": "The user wants both Taipei and Kaohsiung, but I'm limited to one city per query, so I'll check them one after another rather than together. I'll start by looking up Taipei.\n\n",
+      "signature": "CAISowYKwwIIFBgCKkAnWWiYVtE71Vnx/WoV7nQUgpjAuH63Q79YblboU/zW…（共 1080 字）"
+    },
+    {
+      "type": "text",
+      "text": "我先查台北的天氣。"
+    },
+    {
       "type": "tool_use",
-      "id": "toolu_01KiGFi9H2rUACz8GCeJ2Qav",
+      "id": "toolu_01Qkh5LZBWdGUksnj3mkXVjF",
       "name": "get_weather",
       "input": {
         "city": "台北"
@@ -104,16 +121,16 @@ Content-Type: application/json
   "stop_sequence": null,
   "stop_details": null,
   "usage": {
-    "input_tokens": 453,
+    "input_tokens": 504,
     "cache_creation_input_tokens": 0,
     "cache_read_input_tokens": 0,
     "cache_creation": {
       "ephemeral_5m_input_tokens": 0,
       "ephemeral_1h_input_tokens": 0
     },
-    "output_tokens": 49,
+    "output_tokens": 187,
     "output_tokens_details": {
-      "thinking_tokens": 0
+      "thinking_tokens": 127
     },
     "service_tier": "standard",
     "inference_geo": "global",
@@ -127,6 +144,8 @@ Content-Type: application/json
 
 其他參數跟第 1 次一樣，只有 `messages` 多了兩則：上一次的回覆原樣當成 assistant 訊息，再加一則 user 訊息放工具結果。
 
+**簽章 A 就在這裡送回去**：assistant 訊息的第 0 塊，跟第 1 次回覆收到的一字不差。
+
 ```json
 {
   "messages": [
@@ -135,7 +154,7 @@ Content-Type: application/json
       "content": [
         {
           "type": "text",
-          "text": "查台北現在的氣溫，然後算出「氣溫的三次方除以 37 的餘數」，最後用一句話告訴我天氣和答案。"
+          "text": "先查台北的氣溫，再查高雄的氣溫，然後算出「兩地氣溫差的三次方除以 37 的餘數」，最後用一句話告訴我兩地天氣和答案。"
         }
       ]
     },
@@ -143,8 +162,17 @@ Content-Type: application/json
       "role": "assistant",
       "content": [
         {
+          "type": "thinking",
+          "thinking": "The user wants both Taipei and Kaohsiung, but I'm limited to one city per query, so I'll check them one after another rather than together. I'll start by looking up Taipei.\n\n",
+          "signature": "CAISowYKwwIIFBgCKkAnWWiYVtE71Vnx/WoV7nQUgpjAuH63Q79YblboU/zW…（共 1080 字）"
+        },
+        {
+          "type": "text",
+          "text": "我先查台北的天氣。"
+        },
+        {
           "type": "tool_use",
-          "id": "toolu_01KiGFi9H2rUACz8GCeJ2Qav",
+          "id": "toolu_01Qkh5LZBWdGUksnj3mkXVjF",
           "name": "get_weather",
           "input": {
             "city": "台北"
@@ -160,7 +188,7 @@ Content-Type: application/json
       "content": [
         {
           "type": "tool_result",
-          "tool_use_id": "toolu_01KiGFi9H2rUACz8GCeJ2Qav",
+          "tool_use_id": "toolu_01Qkh5LZBWdGUksnj3mkXVjF",
           "content": "{\"city\": \"台北\", \"temp_c\": 18, \"condition\": \"小雨\"}"
         }
       ]
@@ -171,23 +199,169 @@ Content-Type: application/json
 
 ### 第 2 次回覆
 
-這次有推理：`thinking` 區塊帶推理摘要和簽章，後面接最後的回答。
+服務商驗過簽章 A，繼續推理，這次拿到**簽章 B**，再呼叫一次工具。
 
 ```json
 {
-  "model": "claude-opus-5-5",
-  "id": "msg_011ChotFiGWxv1G4KcNHr9oZ",
+  "model": "claude-opus-5",
+  "id": "msg_011ChqSrxSknrUSVWRRGwsLs",
   "type": "message",
   "role": "assistant",
   "content": [
     {
       "type": "thinking",
-      "thinking": "I'm computing 18 cubed, which is 5832, and then reducing it mod 37. Since 37 times 157 is 5809, the remainder is 23.\n\n",
-      "signature": "CAQS5wQKEAgUGAI4AUIIdGhpbmtpbmcSDJI346eYOHxiz6cCghoM5RXZd3bZ…（共 832 字）"
+      "thinking": "Now I'm turning to Kaohsiung.\n\n",
+      "signature": "CAIShAQKkwMIFBgCKkBT4rwLlKRNyDcQ2ca83XkFP0rJ5ClOcQt1FBp/iE1Y…（共 700 字）"
     },
     {
       "type": "text",
-      "text": "台北現在下小雨，氣溫 18°C，18³ = 5832，除以 37 的餘數是 **23**。"
+      "text": "台北拿到了，接著查高雄。"
+    },
+    {
+      "type": "tool_use",
+      "id": "toolu_01G7XRoHL8Xe3QVTB38F1U6L",
+      "name": "get_weather",
+      "input": {
+        "city": "高雄"
+      },
+      "caller": {
+        "type": "direct"
+      }
+    }
+  ],
+  "container": null,
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 723,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 0
+    },
+    "output_tokens": 77,
+    "output_tokens_details": {
+      "thinking_tokens": 12
+    },
+    "service_tier": "standard",
+    "inference_geo": "global",
+    "speed": "standard"
+  },
+  "diagnostics": null
+}
+```
+
+### 第 3 次請求
+
+歷史裡現在有兩則 assistant 訊息，**簽章 A 和簽章 B 都原樣送回**，各自在自己那則的第 0 塊。
+
+```json
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "先查台北的氣溫，再查高雄的氣溫，然後算出「兩地氣溫差的三次方除以 37 的餘數」，最後用一句話告訴我兩地天氣和答案。"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "The user wants both Taipei and Kaohsiung, but I'm limited to one city per query, so I'll check them one after another rather than together. I'll start by looking up Taipei.\n\n",
+          "signature": "CAISowYKwwIIFBgCKkAnWWiYVtE71Vnx/WoV7nQUgpjAuH63Q79YblboU/zW…（共 1080 字）"
+        },
+        {
+          "type": "text",
+          "text": "我先查台北的天氣。"
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_01Qkh5LZBWdGUksnj3mkXVjF",
+          "name": "get_weather",
+          "input": {
+            "city": "台北"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_01Qkh5LZBWdGUksnj3mkXVjF",
+          "content": "{\"city\": \"台北\", \"temp_c\": 18, \"condition\": \"小雨\"}"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "thinking",
+          "thinking": "Now I'm turning to Kaohsiung.\n\n",
+          "signature": "CAIShAQKkwMIFBgCKkBT4rwLlKRNyDcQ2ca83XkFP0rJ5ClOcQt1FBp/iE1Y…（共 700 字）"
+        },
+        {
+          "type": "text",
+          "text": "台北拿到了，接著查高雄。"
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_01G7XRoHL8Xe3QVTB38F1U6L",
+          "name": "get_weather",
+          "input": {
+            "city": "高雄"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "toolu_01G7XRoHL8Xe3QVTB38F1U6L",
+          "content": "{\"city\": \"高雄\", \"temp_c\": 27, \"condition\": \"晴\"}"
+        }
+      ]
+    }
+  ]
+}
+```
+
+### 第 3 次回覆
+
+最後一次推理（**簽章 C**）和回答，`stop_reason` 是 `end_turn`，迴圈結束。簽章 C 要等用戶下一句話進來、對話繼續時才會被送回。
+
+```json
+{
+  "model": "claude-opus-5",
+  "id": "msg_011ChqSs6DaQ3esZSR2ZJvVK",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "thinking",
+      "thinking": "I'm taking the difference 18 minus 27, which gives 9 in absolute value, then cubing it to get 729. Reducing 729 mod 37, 37 times 19 is 703, so the remainder is 26.\n\n",
+      "signature": "CAISygQKogMIFBgCKkBy6EALbh++XQayJfc+rxqeKxfeds9LNmnL2qpjj1B/…（共 792 字）"
+    },
+    {
+      "type": "text",
+      "text": "台北 18°C 下小雨、高雄 27°C 晴朗，溫差 9°C，9³=729 除以 37 餘 **26**。"
     }
   ],
   "container": null,
@@ -195,16 +369,16 @@ Content-Type: application/json
   "stop_sequence": null,
   "stop_details": null,
   "usage": {
-    "input_tokens": 534,
+    "input_tokens": 832,
     "cache_creation_input_tokens": 0,
     "cache_read_input_tokens": 0,
     "cache_creation": {
       "ephemeral_5m_input_tokens": 0,
       "ephemeral_1h_input_tokens": 0
     },
-    "output_tokens": 82,
+    "output_tokens": 102,
     "output_tokens_details": {
-      "thinking_tokens": 39
+      "thinking_tokens": 50
     },
     "service_tier": "standard",
     "inference_geo": "global",
@@ -246,5 +420,6 @@ Content-Type: application/json
 ## 實測觀察（mixroute）
 
 - `tool_use` 多了 `caller: {"type": "direct"}`，原樣送回沒有問題
+- 簽章原樣送回都會被接受。linkai 不行：它不認自己發出的簽章，見 `linkai-thinking-signature.md`
 - 回覆多了 `container`、`stop_details`、`diagnostics` 這幾個欄位，這次都是 `null`
 - 其他跟官方的差異見 HANDOFF 的「mixroute 跟官方規格的差異」
